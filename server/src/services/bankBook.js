@@ -133,6 +133,19 @@ export async function loadBankBookRows(conn, account, balanceDate) {
       byOrder.get(Number(row.order_id)).push(row);
     }
     const ids = [...byOrder.keys()];
+    const [sources] = await conn.query(`SELECT order_id,
+        GROUP_CONCAT(DISTINCT source_type ORDER BY source_type) AS source_types
+      FROM ap_payment_order_items WHERE order_id IN (${ids.map(() => '?').join(',')})
+      GROUP BY order_id`, ids);
+    for (const source of sources) {
+      const types = String(source.source_types || '').split(',');
+      if (!types.includes('admin-expense')) continue;
+      for (const row of byOrder.get(Number(source.order_id)) || []) {
+        row.description = types.length === 1
+          ? `Orden de pago de gasto administrativo ${row.document_number}`
+          : `Orden de pago mixta (incluye gastos administrativos) ${row.document_number}`;
+      }
+    }
     const [links] = await conn.query(`SELECT oi.order_id,
         CASE WHEN e.operation_type = 'service' THEN 'service' ELSE 'deal' END AS operation_type,
         e.operation_id,

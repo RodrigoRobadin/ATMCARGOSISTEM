@@ -27,6 +27,9 @@ test('receipt and payment order expose every linked operation once', async () =>
     if (sql.includes('FROM ap_payment_order_payments p JOIN')) return [[{ source_type: 'payment_order',
       source_id: 9, order_id: 4, movement_date: '2026-10-27', created_at: '2026-10-27',
       credit: 0, debit: 20, document_number: 'OP-4' }]];
+    if (sql.includes('GROUP_CONCAT(DISTINCT source_type')) return [[
+      { order_id: 4, source_types: 'admin-expense,operation-expense' },
+    ]];
     if (sql.includes('FROM receipts r') && sql.includes('receipt_applications')) return [[
       { receipt_id: 7, operation_type: 'deal', operation_id: 11, operation_reference: 'OP-000011' },
       { receipt_id: 7, operation_type: 'deal', operation_id: 12, operation_reference: 'OP-000012' },
@@ -45,4 +48,6 @@ test('receipt and payment order expose every linked operation once', async () =>
   ]);
   assert.deepEqual(rows.find((row) => row.source_type === 'payment_order').operation_links,
     [{ type: 'service', id: 22, reference: 'SERV-22' }]);
+  assert.match(rows.find((row) => row.source_type === 'payment_order').description,
+    /incluye gastos administrativos/);
 });

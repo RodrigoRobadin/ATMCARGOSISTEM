@@ -1,12 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { availableCents, cents, duplicateSupplierDocument, validatePaymentMethod, validateSelection } from '../src/services/unifiedPaymentOrders.js';
+import { availableCents, cents, duplicateSupplierDocument, normalizePaymentDetails, validatePaymentMethod, validateSelection } from '../src/services/unifiedPaymentOrders.js';
 
 test('payment order stores only supported planned methods', () => {
   assert.equal(validatePaymentMethod('Transferencia'), 'Transferencia');
   assert.equal(validatePaymentMethod('Tarjeta'), 'Tarjeta');
   assert.throws(() => validatePaymentMethod(''), /método de pago/);
   assert.throws(() => validatePaymentMethod('Criptomoneda'), /método de pago/);
+});
+
+test('payment registration defaults date and method without requiring a receipt or reference', () => {
+  const details = normalizePaymentDetails({ company_account: 'Banco principal' },
+    { payment_method: 'Transferencia' }, '2026-11-19');
+  assert.deepEqual(details, {
+    date: '2026-11-19', method: 'Transferencia', account: 'Banco principal', reference: '',
+  });
+  assert.deepEqual(normalizePaymentDetails({}, { payment_method: 'Efectivo' }, '2026-11-19'), {
+    date: '2026-11-19', method: 'Efectivo', account: '', reference: '',
+  });
+  assert.throws(() => normalizePaymentDetails({}, { payment_method: 'Transferencia' }, '2026-11-19'),
+    /cuenta de origen/);
 });
 
 test('money is compared in cents and reservations reduce only available balance', () => {

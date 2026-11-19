@@ -16,6 +16,19 @@ export function validatePaymentMethod(value) {
   return value;
 }
 
+export function normalizePaymentDetails(body, order, today) {
+  const method = validatePaymentMethod(String(body?.method || order.payment_method || 'Otro').trim());
+  const date = String(body?.payment_date || today).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw Object.assign(new Error('Indique una fecha de pago válida'), { statusCode: 400 });
+  }
+  const account = String(body?.company_account || '').trim();
+  if (method !== 'Efectivo' && !account) {
+    throw Object.assign(new Error('Seleccione la cuenta de origen para el pago bancario'), { statusCode: 400 });
+  }
+  return { date, method, account, reference: String(body?.reference_number || '').trim() };
+}
+
 let schemaPromise;
 export function ensureUnifiedPaymentOrderSchema() {
   if (!schemaPromise) schemaPromise = (async () => {

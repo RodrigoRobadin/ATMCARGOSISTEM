@@ -9,7 +9,7 @@ import { ensureBankReconciliationSchema } from './bankReconciliation.js';
 import generatePaymentOrderPDF from '../services/paymentOrderTemplatePdfkit.js';
 import {
   availableCents, cents, createSourcePayment, duplicateSupplierDocument, ensureUnifiedPaymentOrderSchema,
-  legacyOrderExists, lockedDocument, reservedCents, validatePaymentMethod, validateSelection,
+  legacyOrderExists, lockedDocument, normalizePaymentDetails, reservedCents, validatePaymentMethod, validateSelection,
 } from '../services/unifiedPaymentOrders.js';
 
 const error = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
@@ -273,15 +273,11 @@ export default function unifiedPaymentOrdersRouter(loadDocuments, ensurePaymentM
     try {
       await ensureUnifiedPaymentOrderSchema();
       await ensureSupplierCreditNoteTables();
-      if (!req.file) throw error('Adjunte el comprobante de pago (PDF o imagen)');
       const requestId = String(req.body?.request_id || '').trim();
-      const date = String(req.body?.payment_date || '');
-      const method = String(req.body?.method || '').trim();
-      const account = String(req.body?.company_account || '').trim();
-      const reference = String(req.body?.reference_number || '').trim();
       const allocations = JSON.parse(req.body?.allocations || '[]');
-      if (!/^[\w-]{12,64}$/.test(requestId) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !method || !account || !Array.isArray(allocations) || !allocations.length) throw error('Complete fecha, método, cuenta e importes');
-      if (method.toLowerCase() === 'transferencia' && !reference) throw error('Indique la referencia bancaria');
+      if (!/^[\w-]{12,64}$/.test(requestId) || !Array.isArray(allocations) || !allocations.length) {
+        throw error('Seleccione importes para registrar el pago');
+      }
       conn = await pool.getConnection();
       await conn.beginTransaction();
       const [[previous]] = await conn.query('SELECT id, order_id FROM ap_payment_order_payments WHERE request_id = ?', [requestId]);
@@ -291,7 +287,8 @@ export default function unifiedPaymentOrdersRouter(loadDocuments, ensurePaymentM
       }
       const [[order]] = await conn.query('SELECT * FROM ap_payment_orders WHERE id = ? FOR UPDATE', [req.params.id]);
       if (!order || !['aprobada', 'pago_parcial'].includes(order.status)) throw error('La orden debe estar aprobada', 409);
-      if (method.toLowerCase() === 'transferencia' && !order.beneficiary_account) throw error('Falta la cuenta bancaria del proveedor. Cárguela y regenere esta orden antes de transferir', 409);
+      const { date, method, account, reference } = normalizePaymentDetails(
+        req.body, order, new Date().toLocaleDateString('en-CA', { timeZone: 'America/Asuncion' }));
       const [items] = await conn.query(`SELECT i.*, COALESCE((SELECT SUM(a.amount) FROM ap_payment_order_allocations a WHERE a.item_id = i.id), 0) AS paid
         FROM ap_payment_order_items i WHERE i.order_id = ? ORDER BY i.source_type, i.source_id`, [order.id]);
       const byId = new Map(items.map((item) => [Number(item.id), item]));
@@ -316,7 +313,8 @@ export default function unifiedPaymentOrdersRouter(loadDocuments, ensurePaymentM
       const [payment] = await conn.query(`INSERT INTO ap_payment_order_payments
         (order_id, request_id, payment_date, method, company_account, reference_number, receipt_path, receipt_name, amount, notes, created_by)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [order.id, requestId, date, method, account, reference || null, req.file.path, req.file.originalname, total / 100, req.body?.notes || null, req.user.id]);
+      [order.id, requestId, date, method, account, reference || null,
+        req.file?.path || '', req.file?.originalname || '', total / 100, req.body?.notes || null, req.user.id]);
       for (const part of resolved) {
         const sourcePaymentId = await createSourcePayment(conn, {
           sourceType: part.item.source_type, sourceId: part.item.source_id, amount: part.amount,
@@ -350,7 +348,7 @@ export default function unifiedPaymentOrdersRouter(loadDocuments, ensurePaymentM
     try {
       await ensureUnifiedPaymentOrderSchema();
       const [[row]] = await pool.query('SELECT receipt_path, receipt_name FROM ap_payment_order_payments WHERE id = ?', [req.params.paymentId]);
-      if (!row) return res.status(404).json({ error: 'Comprobante no encontrado' });
+      if (!row?.receipt_path) return res.status(404).json({ error: 'Este pago no tiene comprobante adjunto' });
       res.download(row.receipt_path, row.receipt_name);
     } catch (e) {
       res.status(500).json({ error: 'No se pudo descargar el comprobante' });
