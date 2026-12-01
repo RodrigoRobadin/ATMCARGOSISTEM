@@ -1,6 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildInvoicePayload, buildCreditNotePayload, createFactpyClient, factpyMode, canRetryTestDocument, canRetryProductionDuplicate, canDiscardRejectedInvoice, cancellationResult, canRetryTestCancellation } from '../src/services/factpyClient.js';
+import { buildInvoicePayload, buildCreditNotePayload, createFactpyClient, factpyMode, canRetryTestDocument, canRetryProductionDuplicate, canDiscardRejectedInvoice, canReconcileDiscardedInvoice, isRecoveredDiscardedInvoice, DISCARDED_FISCAL_RECOVERY, cancellationResult, canRetryTestCancellation, verifiedFiscalApproval, requiresManualFiscalReview } from '../src/services/factpyClient.js';
+
+test('only a discarded production invoice can enter controlled fiscal reconciliation', () => {
+  const invoice = { id: 117, fiscal_mode: 'electronic', status: 'anulada',
+    cancellation_reason: 'Borrador descartado tras rechazo fiscal' };
+  const fiscal = { document_type: 'invoice', local_id: 117, environment: 'production',
+    status: 'review', document_number: '001-002-0000001' };
+  assert.equal(canReconcileDiscardedInvoice(invoice, fiscal), true);
+  assert.equal(canReconcileDiscardedInvoice(invoice, { ...fiscal, environment: 'test' }), false);
+  assert.equal(canReconcileDiscardedInvoice(invoice, { ...fiscal, local_id: 118 }), false);
+  assert.equal(canReconcileDiscardedInvoice(invoice, { ...fiscal, status: 'approved' }), false);
+  assert.equal(canReconcileDiscardedInvoice({ ...invoice, status: 'emitida' }, fiscal), false);
+  const recovered = { ...invoice, cancellation_reason: `${DISCARDED_FISCAL_RECOVERY}; reemplazo ID 120` };
+  assert.equal(isRecoveredDiscardedInvoice(recovered), true);
+  assert.equal(requiresManualFiscalReview(recovered, { status: 'approved' }), false);
+});
+
+test('rechecking a discarded invoice never reactivates it automatically', () => {
+  const discarded = { status: 'anulada', cancellation_reason: 'Borrador descartado tras rechazo fiscal' };
+  assert.equal(requiresManualFiscalReview(discarded, { status: 'rejected' }), true);
+  assert.equal(requiresManualFiscalReview(discarded, { status: 'approved' }), true);
+  assert.equal(requiresManualFiscalReview({ status: 'borrador' }, { status: 'rejected' }), false);
+  assert.equal(requiresManualFiscalReview({ status: 'anulada', cancellation_reason: 'Nota de crédito' },
+    { status: 'approved' }), false);
+});
+
+test('FactPy approval must match the reserved number and provisional CDC', () => {
+  const document = { document_number: '001-002-0000001', cdc: '1'.repeat(44) };
+  const state = { state: 'approved', cdc: '1'.repeat(44), number: document.document_number };
+  assert.deepEqual(verifiedFiscalApproval(state, document), state);
+  assert.match(verifiedFiscalApproval({ ...state, cdc: '2'.repeat(44) }, document).message, /CDC/);
+  assert.match(verifiedFiscalApproval({ ...state, number: '001-002-0000002' }, document).message, /número/);
+  assert.match(verifiedFiscalApproval({ ...state, cdc: '123' }, document).message, /CDC válido/);
+});
 
 test('cancellation requires an explicit boolean result from FactPy', () => {
   assert.equal(cancellationResult({ status: true, code: 'Evento registrado correctamente' }), 'approved');

@@ -6,7 +6,8 @@ import { electronicPointFor } from '../services/electronicExpedition.js';
 import {
   buildInvoicePayload, buildCreditNotePayload, createFactpyClient, factpyMode, mockScenario, fiscalDateTime,
   canRetryTestDocument, canRetryProductionDuplicate, canDiscardRejectedInvoice,
-  cancellationResult, canRetryTestCancellation,
+  cancellationResult, canRetryTestCancellation, verifiedFiscalApproval, requiresManualFiscalReview,
+  canReconcileDiscardedInvoice, DISCARDED_FISCAL_RECOVERY, isRecoveredDiscardedInvoice,
 } from '../services/factpyClient.js';
 
 const router = Router();
@@ -148,7 +149,7 @@ async function reserveNumber(conn, type, environment, document) {
 
 async function applyCreditTotals(conn, invoiceId, cancelledBy = null) {
   const [[invoice]] = await conn.query(
-    'SELECT id, total_amount, container_billing_cycle_id FROM invoices WHERE id = ? FOR UPDATE', [invoiceId]
+    'SELECT id, total_amount, container_billing_cycle_id, fiscal_mode, status, cancellation_reason FROM invoices WHERE id = ? FOR UPDATE', [invoiceId]
   );
   const [[credits]] = await conn.query(
     "SELECT COALESCE(SUM(total_amount), 0) AS amount FROM credit_notes WHERE invoice_id = ? AND status = 'emitida'",
@@ -165,10 +166,12 @@ async function applyCreditTotals(conn, invoiceId, cancelledBy = null) {
   const netTotal = Math.max(0, Number(invoice.total_amount) - credited);
   const balance = Math.max(0, netTotal - paid);
   const status = netTotal <= 0.01 ? 'anulada' : balance <= 0.01 ? 'pagada' : paid > 0 ? 'pago_parcial' : 'emitida';
+  const recovered = isRecoveredDiscardedInvoice(invoice);
   await conn.query(
     `UPDATE invoices SET credited_total = ?, net_total_amount = ?, net_balance = ?, balance = ?,
        paid_amount = ?, status = ?, canceled_by_credit_note_id = ? WHERE id = ?`,
-    [credited, netTotal, balance, balance, paid, status, status === 'anulada' ? cancelledBy : null, invoiceId]
+    [credited, recovered ? 0 : netTotal, recovered ? 0 : balance, recovered ? 0 : balance,
+      paid, recovered ? 'anulada' : status, status === 'anulada' ? cancelledBy : null, invoiceId]
   );
   if (invoice.container_billing_cycle_id) {
     await conn.query('UPDATE container_billing_cycles SET status = ? WHERE id = ?', [
@@ -328,7 +331,7 @@ async function refresh(type, req, res) {
   if (!canSend(req)) return res.status(403).json({ error: 'Sin permiso para consultar FactPy' });
   const document = await fiscalRow(type, req.params.id);
   if (!document) return res.status(404).json({ error: 'Todavía no se envió este documento' });
-  if (['approved', 'rejected', 'cancelled'].includes(document.status)) {
+  if (document.status === 'cancelled') {
     return res.json(publicState(document, document.environment));
   }
   let state;
@@ -345,16 +348,27 @@ async function refresh(type, req, res) {
     const [[current]] = await conn.query(
       'SELECT * FROM fiscal_documents WHERE id = ? FOR UPDATE', [document.id]
     );
-    if (['approved', 'rejected', 'cancelled'].includes(current.status)) {
+    if (current.status === 'cancelled') {
       await conn.commit();
       return res.json(publicState(current, current.environment));
     }
-    if (state.state === 'approved') {
-      if (!/^\d{44}$/.test(String(state.cdc || ''))) {
-        state = { state: 'review', message: 'Aprobación sin CDC válido' };
-      } else if (state.number && state.number !== current.document_number) {
-        state = { state: 'review', message: 'El número aprobado no coincide con el reservado' };
-      }
+    const [[local]] = await conn.query(
+      `SELECT status, ${documentNumberColumns[type]} AS number, ${type === 'invoice' ? 'cancellation_reason' : 'NULL AS cancellation_reason'}
+         FROM ${tables[type]} WHERE id = ? FOR UPDATE`, [current.local_id]
+    );
+    if (!local) throw Object.assign(new Error('Documento local no encontrado'), { statusCode: 404 });
+    state = verifiedFiscalApproval(state, current);
+    if (state.state === 'approved' && local.status !== 'borrador' && local.status !== 'anulada' &&
+        local.number !== current.document_number) {
+      state = { state: 'review', message: 'El número local no coincide con el aprobado por FactPy' };
+    }
+    if (state.state === 'approved' && requiresManualFiscalReview(local, current)) {
+      await conn.query(`UPDATE fiscal_documents SET status = IF(status = 'approved', status, 'review'),
+        cdc = ?, error_message = ?,
+        check_count = check_count + 1, last_checked_at = NOW() WHERE id = ?`,
+      [state.cdc, 'FactPy confirmó la aprobación, pero esta factura fue descartada o anulada en el CRM. No se reactivó; revisá el número, el CDC y las facturas reemplazantes.', current.id]);
+      await conn.commit();
+      return res.json(publicState(await fiscalRow(type, req.params.id), document.environment));
     }
     if (state.notFound && current.cdc) {
       state = {
@@ -362,14 +376,21 @@ async function refresh(type, req, res) {
         message: `FactPy devolvió un CDC al enviar, pero no encuentra el receiptid al consultar. Verificá el CDC en FactPy ${document.environment === 'production' ? 'Producción' : 'Test'}; no se reenviará.`,
       };
     }
+    if (current.status === 'approved' && state.state !== 'approved') {
+      await conn.query(`UPDATE fiscal_documents SET check_count = check_count + 1,
+        last_checked_at = NOW(), error_message = ? WHERE id = ?`,
+      [`La nueva consulta no confirmó la aprobación anterior: ${state.message || state.state}. Revisá en FactPy.`, current.id]);
+      await conn.commit();
+      return res.json(publicState(await fiscalRow(type, req.params.id), document.environment));
+    }
     await conn.query(
       `UPDATE fiscal_documents SET status = ?, cdc = COALESCE(?, cdc), error_message = ?,
          check_count = check_count + 1, last_checked_at = NOW(),
-         approved_at = IF(? = 'approved', NOW(), approved_at) WHERE id = ?`,
+         approved_at = IF(? = 'approved' AND approved_at IS NULL, NOW(), approved_at) WHERE id = ?`,
       [state.state, state.state === 'approved' ? state.cdc : null,
         state.message || null, state.state, current.id]
     );
-    if (state.state === 'approved') {
+    if (state.state === 'approved' && local.status === 'borrador') {
       await conn.query(
         `UPDATE ${tables[type]} SET status = 'emitida', ${documentNumberColumns[type]} = ?,
           establishment = ?, point_of_issue = ?, issue_date = DATE(?), issued_by = ? WHERE id = ?`,
@@ -596,6 +617,85 @@ router.post('/:id/discard-rejected', requireAuth, async (req, res) => {
   } finally {
     conn.release();
   }
+});
+
+router.post('/:id/reconcile-discarded', requireAuth, async (req, res) => {
+  if (!canSend(req)) return res.status(403).json({ error: 'Solo admin y finanzas pueden regularizar documentos fiscales' });
+  if (factpyMode() !== 'production') return res.status(503).json({ error: 'FactPy Producción no está habilitado' });
+  const { expected_number: number, expected_cdc: cdc, replacement_invoice_id: replacementId,
+    confirm_reconciliation: confirmed } = req.body || {};
+  if (confirmed !== true || !/^\d{3}-\d{3}-\d{7}$/.test(String(number || '')) ||
+      !/^\d{44}$/.test(String(cdc || '')) || !Number.isSafeInteger(Number(replacementId)) ||
+      Number(replacementId) === Number(req.params.id)) {
+    return res.status(400).json({ error: 'Confirmá número, CDC y factura reemplazante antes de regularizar' });
+  }
+  try {
+    const fiscal = await fiscalRow('invoice', req.params.id);
+    const [[invoice]] = await pool.query('SELECT * FROM invoices WHERE id = ?', [req.params.id]);
+    if (!canReconcileDiscardedInvoice(invoice, fiscal) || fiscal.document_number !== number || fiscal.cdc !== cdc ||
+        !fiscal.receipt_id) {
+      return res.status(409).json({ error: 'El historial local no coincide con la factura fiscal indicada' });
+    }
+    const external = verifiedFiscalApproval(
+      await createFactpyClient('production').check(fiscal.receipt_id, undefined, 0, { acceptUnsupportedDocumentedFormat: true }),
+      fiscal
+    );
+    if (external.state !== 'approved' || external.cdc !== cdc) {
+      return res.status(409).json({ error: `FactPy no confirmó esa factura: ${external.message || external.state}` });
+    }
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [[locked]] = await conn.query('SELECT * FROM invoices WHERE id = ? FOR UPDATE', [invoice.id]);
+      const [[current]] = await conn.query('SELECT * FROM fiscal_documents WHERE id = ? FOR UPDATE', [fiscal.id]);
+      const [[replacement]] = await conn.query('SELECT * FROM invoices WHERE id = ? FOR UPDATE', [replacementId]);
+      const [[replacementFiscal]] = replacement ? await conn.query(
+        "SELECT * FROM fiscal_documents WHERE document_type = 'invoice' AND local_id = ? FOR UPDATE", [replacement.id]
+      ) : [[]];
+      if (!canReconcileDiscardedInvoice(locked, current) || current.document_number !== number ||
+          current.cdc !== cdc || !replacement || replacement.fiscal_mode !== 'electronic' ||
+          !['emitida', 'pagada', 'pago_parcial'].includes(replacement.status) ||
+          replacementFiscal?.status !== 'approved' || replacementFiscal?.environment !== 'production' ||
+          replacementFiscal?.document_number !== replacement.invoice_number ||
+          !/^\d{44}$/.test(String(replacementFiscal?.cdc || '')) ||
+          !locked.organization_id || !locked.deal_id ||
+          Number(replacement.organization_id) !== Number(locked.organization_id) ||
+          Number(replacement.deal_id) !== Number(locked.deal_id) ||
+          replacement.currency_code !== locked.currency_code ||
+          !current.sent_at || locked.container_billing_cycle_id) {
+        throw Object.assign(new Error('La factura descartada o su reemplazo cambiaron; revisá el caso'), { statusCode: 409 });
+      }
+      const [[numberInUse]] = await conn.query(
+        'SELECT COUNT(*) AS count FROM invoices WHERE invoice_number = ? AND id <> ?', [number, locked.id]
+      );
+      if (Number(numberInUse.count)) {
+        throw Object.assign(new Error('El número fiscal ya está asociado a otra factura local'), { statusCode: 409 });
+      }
+      const [[receipts]] = await conn.query(`SELECT COUNT(*) AS count FROM receipts r
+        LEFT JOIN receipt_applications ra ON ra.receipt_id = r.id
+        WHERE COALESCE(ra.invoice_id, r.invoice_id) = ? AND r.status = 'emitido'`, [locked.id]);
+      const [[notes]] = await conn.query('SELECT COUNT(*) AS count FROM credit_notes WHERE invoice_id = ?', [locked.id]);
+      const [[events]] = await conn.query(
+        "SELECT COUNT(*) AS count FROM fiscal_events WHERE fiscal_document_id = ? AND event_type = 'cancel'", [current.id]
+      );
+      if (Number(receipts.count) || Number(notes.count) || Number(events.count)) {
+        throw Object.assign(new Error('La factura ya tiene cobros, notas o eventos de cancelación'), { statusCode: 409 });
+      }
+      await conn.query(`UPDATE fiscal_documents SET status = 'approved', error_message = NULL, cdc = ?,
+        check_count = check_count + 1, last_checked_at = NOW() WHERE id = ?`, [cdc, current.id]);
+      await conn.query(`UPDATE invoices SET invoice_number = ?, issue_date = DATE(?),
+        establishment = ?, point_of_issue = ?, cancellation_reason = ? WHERE id = ?`,
+      [number, current.sent_at, ...number.split('-').slice(0, 2),
+        `${DISCARDED_FISCAL_RECOVERY}; reemplazo ID ${replacement.id}; pendiente nota de credito`, locked.id]);
+      await conn.commit();
+      return res.json({ ok: true, invoice_id: locked.id, invoice_number: number, replacement_invoice_id: replacement.id });
+    } catch (error) {
+      await conn.rollback().catch(() => {});
+      throw error;
+    } finally {
+      conn.release();
+    }
+  } catch (error) { return fiscalError(error, res); }
 });
 
 for (const [prefix, type] of [['', 'invoice'], ['/credit-notes', 'credit_note']]) {

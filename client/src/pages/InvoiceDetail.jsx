@@ -68,7 +68,8 @@ function computeDerivedTotals(inv = {}) {
       : inv.balance !== undefined && inv.balance !== null
       ? Number(inv.balance)
       : Math.max(0, calcNetTotal - paidCalc);
-  if (calcPending <= 0 && calcTotal > 0 && paidCalc < calcTotal) {
+  if (calcPending <= 0 && calcTotal > 0 && paidCalc < calcTotal &&
+      !String(inv.cancellation_reason || '').startsWith('Factura aprobada en FactPy tras descarte')) {
     calcPending = Math.max(0, calcNetTotal - paidCalc);
   }
   return {
@@ -189,6 +190,25 @@ export default function InvoiceDetail() {
     }
   }
 
+  async function handleReconcileDiscarded() {
+    if (!invoice || !fiscalState) return;
+    const replacementId = Number(prompt('ID de la factura electrónica que reemplazó esta venta (por ejemplo, 120):'));
+    if (!Number.isSafeInteger(replacementId) || replacementId <= 0) return;
+    const number = prompt('Confirmá el número aprobado en FactPy:', fiscalState.document_number || '');
+    const cdc = prompt('Confirmá el CDC aprobado en FactPy:', fiscalState.provisional_cdc || '');
+    if (!number || !cdc || !confirm(`¿Regularizar ${number} con CDC ${cdc} y reemplazo ID ${replacementId}? La factura original seguirá sin saldo; solo se habilitará una nota de crédito total.`)) return;
+    try {
+      await api.post(`/invoices/${invoice.id}/reconcile-discarded`, {
+        expected_number: number.trim(), expected_cdc: cdc.trim(), replacement_invoice_id: replacementId,
+        confirm_reconciliation: true,
+      });
+      setFiscalVersion((value) => value + 1);
+      await loadInvoice();
+    } catch (error) {
+      alert(formatApiError(error, 'No se pudo regularizar la factura'));
+    }
+  }
+
   async function handlePdf() {
     if (!invoice) return;
     try {
@@ -233,7 +253,11 @@ export default function InvoiceDetail() {
   const isCreditCanceled =
     invoice.status === 'anulada' &&
     (invoice.canceled_by_credit_note_id ||
-      String(invoice.cancellation_reason || '').toLowerCase().includes('nota de credito'));
+      String(invoice.cancellation_reason || '').toLowerCase().startsWith('anulada por nota de credito'));
+  const recoveredDiscarded = invoice.status === 'anulada' &&
+    String(invoice.cancellation_reason || '').startsWith('Factura aprobada en FactPy tras descarte');
+  const pendingReconciliation = invoice.status === 'anulada' &&
+    invoice.cancellation_reason === 'Borrador descartado tras rechazo fiscal';
 
   return (
     <div className="p-6 space-y-6">
@@ -243,9 +267,15 @@ export default function InvoiceDetail() {
           {invoice.canceled_by_credit_note_id ? ` (NC ID: ${invoice.canceled_by_credit_note_id})` : ''}
         </div>
       )}
-      {invoice.status === 'anulada' && fiscalState?.status === 'rejected' && (
+      {pendingReconciliation && (
         <div className="p-3 border border-amber-300 bg-amber-50 text-amber-800 rounded">
-          Borrador descartado tras rechazo fiscal. No se emitió comprobante; el intento permanece en el historial.
+          Borrador descartado en el CRM. Verificá el estado real en FactPy antes de considerar inexistente este comprobante.
+        </div>
+      )}
+      {recoveredDiscarded && (
+        <div className="p-3 border border-amber-300 bg-amber-50 text-amber-800 rounded">
+          Aprobada en FactPy, reemplazada localmente. Esta factura no genera saldo en el CRM.
+          {!creditNotes.some((note) => note.status === 'emitida') && ' Pendiente de nota de crédito total.'}
         </div>
       )}
       <div className="flex items-start justify-between gap-4">
@@ -292,6 +322,16 @@ export default function InvoiceDetail() {
           {invoice.status === 'borrador' && invoice.fiscal_mode === 'electronic' && fiscalState?.status === 'rejected' && (
             <button onClick={handleDiscardRejected} className="btn border border-amber-500 text-amber-800">
               Descartar borrador rechazado
+            </button>
+          )}
+          {pendingReconciliation && invoice.fiscal_mode === 'electronic' && fiscalState?.provisional_cdc && (
+            <button onClick={handleReconcileDiscarded} className="btn border border-amber-500 text-amber-800">
+              Regularizar aprobación fiscal
+            </button>
+          )}
+          {recoveredDiscarded && !hasReceipts && creditNotes.length === 0 && (
+            <button onClick={() => setShowCreditModal(true)} className="btn bg-amber-600 text-white hover:bg-amber-700">
+              Nota de crédito total
             </button>
           )}
           {(invoice.status === 'emitida' || invoice.status === 'pago_parcial' || invoice.status === 'pagada') && (
@@ -537,6 +577,7 @@ export default function InvoiceDetail() {
         <CreditNoteModal
           invoice={invoice}
           availableCredit={availableCredit}
+          fullOnly={recoveredDiscarded}
           onClose={() => setShowCreditModal(false)}
           onSuccess={async () => {
             setShowCreditModal(false);
@@ -770,7 +811,7 @@ export default function InvoiceDetail() {
   );
 }
 
-function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
+function CreditNoteModal({ invoice, availableCredit, fullOnly = false, onClose, onSuccess }) {
   const money = (v) => fmtMoney(v, invoice?.currency_code || 'USD');
   const [form, setForm] = useState({
     reason: '',
@@ -785,9 +826,9 @@ function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
     (acc, it) => acc + Number(it.quantity || 1) * Number(it.unit_price || 0),
     0
   );
-  const pctFactor = Math.max(0, Math.min(100, Number(form.percentage) || 0)) / 100;
+  const pctFactor = fullOnly ? 1 : Math.max(0, Math.min(100, Number(form.percentage) || 0)) / 100;
   let factor = pctFactor;
-  if (form.mode === 'amount') {
+  if (!fullOnly && form.mode === 'amount') {
     const desired = Number(form.amount) || 0;
     if (baseTotal > 0 && desired > 0) {
       factor = Math.max(0, Math.min(1, desired / baseTotal));
@@ -806,7 +847,7 @@ function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
       item_order: it.item_order ?? idx,
     };
   });
-  const creditTotal = creditItems.reduce((sum, item) => sum + item.subtotal, 0);
+  const creditTotal = fullOnly ? Number(availableCredit) : creditItems.reduce((sum, item) => sum + item.subtotal, 0);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -820,7 +861,7 @@ function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
       await api.post('/invoices/credit-notes', {
         invoice_id: invoice.id,
         reason: form.reason,
-        items: creditItems,
+        items: fullOnly ? undefined : creditItems,
       });
       alert('Nota de crédito creada');
       onSuccess();
@@ -861,7 +902,7 @@ function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
             />
           </div>
 
-          <div>
+          {!fullOnly && <div>
             <label className="block text-sm font-medium mb-1">Porcentaje a acreditar</label>
             <input
               type="number"
@@ -875,9 +916,9 @@ function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
             <p className="text-xs text-slate-500 mt-1">
               Se prorratea sobre los ítems de la factura. Valor estimado: {money(creditTotal)}.
             </p>
-          </div>
+          </div>}
 
-          <div>
+          {!fullOnly && <div>
             <label className="block text-sm font-medium mb-1">Tipo de cálculo</label>
             <select
               className="w-full border rounded-lg px-3 py-2 mb-2"
@@ -898,7 +939,8 @@ function CreditNoteModal({ invoice, availableCredit, onClose, onSuccess }) {
               disabled={form.mode !== 'amount'}
               placeholder="Ej: 500.00"
             />
-          </div>
+          </div>}
+          {fullOnly && <p className="text-sm text-amber-800">Se acreditará el importe completo de la factura original.</p>}
 
           <div className="flex gap-2 pt-2">
             <button

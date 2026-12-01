@@ -40,6 +40,40 @@ export function canDiscardRejectedInvoice(invoice, fiscal) {
     Number(fiscal?.local_id) === Number(invoice?.id) && fiscal?.status === 'rejected';
 }
 
+export function verifiedFiscalApproval(state, document) {
+  if (state.state !== 'approved') return state;
+  if (!/^\d{44}$/.test(String(state.cdc || ''))) {
+    return { state: 'review', message: 'FactPy informó aprobación sin un CDC válido' };
+  }
+  if (state.number && state.number !== document.document_number) {
+    return { state: 'review', message: 'El número aprobado no coincide con el reservado' };
+  }
+  if (document.cdc && document.cdc !== state.cdc) {
+    return { state: 'review', message: 'El CDC aprobado no coincide con el recibido al enviar' };
+  }
+  return state;
+}
+
+export function requiresManualFiscalReview(local, fiscal) {
+  return local.status === 'anulada' &&
+    (fiscal.status !== 'approved' || local.cancellation_reason === 'Borrador descartado tras rechazo fiscal');
+}
+
+export const DISCARDED_FISCAL_RECOVERY = 'Factura aprobada en FactPy tras descarte; reemplazada localmente';
+
+export function isRecoveredDiscardedInvoice(invoice) {
+  return invoice?.fiscal_mode === 'electronic' && invoice?.status === 'anulada' &&
+    String(invoice?.cancellation_reason || '').startsWith(DISCARDED_FISCAL_RECOVERY);
+}
+
+export function canReconcileDiscardedInvoice(invoice, fiscal) {
+  return invoice?.fiscal_mode === 'electronic' && invoice?.status === 'anulada' &&
+    invoice?.cancellation_reason === 'Borrador descartado tras rechazo fiscal' &&
+    fiscal?.document_type === 'invoice' && Number(fiscal?.local_id) === Number(invoice?.id) &&
+    fiscal?.environment === 'production' && ['rejected', 'review'].includes(fiscal?.status) &&
+    /^\d{3}-\d{3}-\d{7}$/.test(String(fiscal?.document_number || ''));
+}
+
 export function cancellationResult(response) {
   if (response?.status === true) return 'approved';
   if (response?.status === false) return 'rejected';

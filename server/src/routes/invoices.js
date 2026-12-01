@@ -7,7 +7,7 @@ import generateInvoicePDF from '../services/invoiceTemplatePdfkit.js';
 import generateReceiptPDF from '../services/receiptTemplatePdfkit.js';
 import { getBrandLogoPath } from '../services/brandingAssets.js';
 import { randomUUID } from 'node:crypto';
-import { factpyMode } from '../services/factpyClient.js';
+import { factpyMode, isRecoveredDiscardedInvoice } from '../services/factpyClient.js';
 import { electronicPointFor } from '../services/electronicExpedition.js';
 import { invoiceCollectionError, normalizeReceiptAllocations, sameReceiptCustomer } from '../services/receiptAllocations.js';
 import { receiptExpeditionForInvoices, nextReceiptNumber } from '../services/receiptExpedition.js';
@@ -4537,8 +4537,25 @@ router.post('/credit-notes', requireAuth, async (req, res) => {
     if (electronic && (!factpyMode() || !['admin', 'finanzas'].includes(String(req.user?.role || '').toLowerCase()))) {
       return res.status(403).json({ error: 'Las notas electrónicas solo están disponibles para admin y finanzas cuando FactPy está habilitado' });
     }
-    if (['borrador', 'anulada'].includes(invoice.status)) {
+    const recoveredDiscarded = isRecoveredDiscardedInvoice(invoice);
+    if (['borrador', 'anulada'].includes(invoice.status) && !recoveredDiscarded) {
       return res.status(400).json({ error: 'Solo se puede crear nota de crédito sobre facturas emitidas' });
+    }
+    if (recoveredDiscarded) {
+      if (!String(reason || '').trim()) {
+        return res.status(400).json({ error: 'Indicá el motivo de la nota de crédito para esta factura regularizada' });
+      }
+      const [[parentFiscal]] = await pool.query(
+        "SELECT status, document_number, cdc FROM fiscal_documents WHERE document_type = 'invoice' AND local_id = ?", [invoice.id]
+      );
+      if (parentFiscal?.status !== 'approved' || parentFiscal.document_number !== invoice.invoice_number ||
+          !/^\d{44}$/.test(String(parentFiscal.cdc || ''))) {
+        return res.status(409).json({ error: 'La aprobación fiscal de esta factura no está regularizada' });
+      }
+      const [[existing]] = await pool.query(
+        "SELECT COUNT(*) AS count FROM credit_notes WHERE invoice_id = ? AND status <> 'anulada'", [invoice.id]
+      );
+      if (Number(existing.count)) return res.status(409).json({ error: 'Esta factura ya tiene una nota de crédito' });
     }
     const [[receiptRow]] = await pool.query(
       `SELECT COUNT(*) AS cnt
@@ -4553,7 +4570,10 @@ router.post('/credit-notes', requireAuth, async (req, res) => {
     }
 
     const items = Array.isArray(payloadItems) ? payloadItems : null;
-    const mode = ['items', 'global'].includes(String(payloadMode || '').toLowerCase())
+    if (recoveredDiscarded && (items || global_amounts || payloadMode === 'global')) {
+      return res.status(400).json({ error: 'Esta factura requiere una nota total basada en sus ítems originales' });
+    }
+    const mode = recoveredDiscarded ? 'items' : ['items', 'global'].includes(String(payloadMode || '').toLowerCase())
       ? String(payloadMode).toLowerCase()
       : items && items.length > 0
       ? 'items'
@@ -4611,7 +4631,19 @@ router.post('/credit-notes', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'La nota de crédito debe tener al menos un ítem' });
     }
 
+    if (recoveredDiscarded) {
+      const [originalItems] = await pool.query(
+        'SELECT description, quantity, unit_price, subtotal, tax_rate, item_order FROM invoice_items WHERE invoice_id = ? ORDER BY item_order, id',
+        [invoice.id]
+      );
+      creditItems = originalItems.map((item, idx) => ({ ...item, item_order: item.item_order ?? idx }));
+      if (!creditItems.length) return res.status(409).json({ error: 'Faltan los ítems originales para la nota total' });
+    }
+
     const totals = calculateTotals(creditItems);
+    if (recoveredDiscarded && Math.abs(Number(totals.total_amount) - Number(invoice.total_amount)) > 0.02) {
+      return res.status(409).json({ error: 'El total de los ítems no coincide con la factura original; requiere revisión contable' });
+    }
     const breakdown = breakdownByRate(creditItems);
     const availability = await creditAvailability(invoice.id);
     if (breakdown.base10 > availability.disponible.base10 + 0.01) {

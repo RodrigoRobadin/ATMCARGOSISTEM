@@ -42,10 +42,10 @@ export default function FiscalStatusPanel({ type = 'invoice', id, onRefresh, onS
   return <section className="border border-sky-200 bg-sky-50 rounded p-4 space-y-2 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <strong>Estado fiscal: {labels[state?.status] || 'Cargando...'}</strong>
-      {state && !['draft', 'approved', 'rejected', 'cancelled'].includes(state.status) &&
+      {state?.receipt_id && state.status !== 'cancelled' &&
         <button type="button" className="btn border border-sky-400" disabled={busy}
           onClick={() => refresh('fiscal-status/refresh')}>
-          {busy ? 'Consultando...' : 'Consultar estado'}
+          {busy ? 'Consultando...' : 'Consultar en FactPy'}
         </button>}
       {!state?.provisional_cdc && (state?.status === 'review' || (state?.status === 'rejected' && /^(?:ERROR - Falta certificado de firma|ERROR - No existe el recordID|JSON inválido: Syntax error)/i.test(state.message || ''))) && state.environment === 'test' &&
         <button type="button" className="btn border border-amber-500" disabled={busy}
@@ -70,7 +70,9 @@ export default function FiscalStatusPanel({ type = 'invoice', id, onRefresh, onS
     {state?.receipt_id && <div>Recibo de envío: {state.receipt_id}</div>}
     {state?.document_number && <div>Número reservado: {state.document_number}</div>}
     {state?.cdc && <div className="break-all">CDC: {state.cdc}</div>}
-    {state?.provisional_cdc && <div className="break-all text-amber-900">CDC recibido de FactPy, pendiente de verificar aprobación: {state.provisional_cdc}</div>}
+    {state?.provisional_cdc && <div className="break-all text-amber-900">{state.message?.startsWith('FactPy confirmó la aprobación')
+      ? 'CDC confirmado por FactPy, pendiente de regularización en CRM: '
+      : 'CDC recibido de FactPy, pendiente de verificar aprobación: '}{state.provisional_cdc}</div>}
     {state?.kude_url && <a className="text-blue-700 underline" href={state.kude_url} target="_blank" rel="noreferrer">Abrir KuDE</a>}
     {state?.xml_url && <a className="ml-3 text-blue-700 underline" href={state.xml_url} target="_blank" rel="noreferrer">Abrir XML</a>}
     {state?.message && <div className="text-amber-800">{state.message}</div>}
