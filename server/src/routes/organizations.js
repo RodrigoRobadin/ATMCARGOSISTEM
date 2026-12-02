@@ -5,7 +5,6 @@ import db from '../services/db.js';
 import { requireAuth, requireRole } from '../middlewares/auth.js';
 import { logAudit, auditedRowMutation, auditSnapshot, recordAuditChange } from '../services/audit.js';
 import { ensureRoutePlanningSchema, normalizeCityName } from '../services/routePlanning.js';
-import { createProspectWithActivity, ensureProspectSchema } from '../services/prospects.js';
 
 const router = Router();
 async function resolveCitySelection(cityId, cityName, required = false) {
@@ -274,8 +273,6 @@ router.post('/', requireAuth, async (req, res) => {
       supplier_bank_swift = null,
       supplier_bank_notes = null,
       branches = null,
-      skip_prospect = false,
-      allow_missing_email = false,
     } = req.body || {};
 
     const rs =
@@ -287,7 +284,7 @@ router.post('/', requireAuth, async (req, res) => {
     const normalizedContactName = String(contact_name || '').trim();
     if (!normalizedRuc) return res.status(400).json({ error: 'ruc es requerido' });
     if (!normalizedContactName) return res.status(400).json({ error: 'contact_name es requerido' });
-    if (!normalizedEmail && !(skip_prospect === true && allow_missing_email === true)) {
+    if (!normalizedEmail) {
       return res.status(400).json({ error: 'email es requerido' });
     }
     if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
@@ -333,7 +330,6 @@ router.post('/', requireAuth, async (req, res) => {
       else branch.is_default = 0;
     });
 
-    await ensureProspectSchema();
     const conn = await db.getConnection();
     let row;
     try {
@@ -456,37 +452,6 @@ router.post('/', requireAuth, async (req, res) => {
         [primaryBranch.id, contactResult.insertId]
       );
 
-      const orgTypeLc = String(tipo_org || '').trim().toLowerCase();
-      const shouldCreateProspect = !skip_prospect && !['despachante', 'proveedor', 'flete'].includes(orgTypeLc);
-      if (shouldCreateProspect) {
-        const [[businessUnit]] = await conn.query(
-          "SELECT id FROM business_units WHERE key_slug = 'atm-industrial' LIMIT 1"
-        );
-        const [[prospectStage]] = await conn.query(
-          "SELECT id, pipeline_id FROM stages WHERE pipeline_id = 1 AND LOWER(TRIM(name)) = 'prospecto' ORDER BY id LIMIT 1"
-        );
-        if (!businessUnit || !prospectStage) {
-          throw Object.assign(new Error('No está configurada la etapa Prospecto de ATM Industrial'), { statusCode: 500 });
-        }
-        const [[defaultBranch]] = await conn.query(
-          'SELECT id FROM org_branches WHERE org_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
-          [row.id]
-        );
-        const advisorId = Number(owner_user_id || row.owner_user_id || row.created_by_user_id || req.user?.id || 0) || null;
-        const created = await createProspectWithActivity(conn, {
-          orgId: row.id,
-          contactId: contactResult.insertId,
-          branchId: defaultBranch?.id || null,
-          advisorUserId: advisorId,
-          createdByUserId: Number(req.user?.id || row.created_by_user_id || 0) || null,
-          businessUnitId: businessUnit.id,
-          pipelineId: prospectStage.pipeline_id,
-          stageId: prospectStage.id,
-          title: `Prospección - ${row.name || row.razon_social}`,
-          source: 'Alta de organización',
-        });
-        row.prospect = created;
-      }
       await recordAuditChange(conn, {
         req, action: 'create', entity: 'organization', entityId: row.id,
         after: await auditSnapshot(conn, 'organization', row.id),
@@ -505,13 +470,6 @@ router.post('/', requireAuth, async (req, res) => {
         after: await auditSnapshot(conn, 'contact', contactResult.insertId),
         description: 'Creó contacto principal',
       });
-      if (row.prospect?.id) {
-        await recordAuditChange(conn, {
-          req, action: 'create', entity: 'deal', entityId: row.prospect.id,
-          after: await auditSnapshot(conn, 'deal', row.prospect.id),
-          description: 'Creó prospecto automático',
-        });
-      }
       await conn.commit();
     } catch (error) {
       await conn.rollback();
