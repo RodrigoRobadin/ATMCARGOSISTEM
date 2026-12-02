@@ -7,6 +7,9 @@ import { Search } from "lucide-react";
 const EMPTY_RESULTS = {
   people: [],
   organizations: [],
+  branches: [],
+  equipment: [],
+  invoices: [],
   activities: [],
   deals: [],
   files: [],
@@ -18,11 +21,14 @@ const CATEGORIES = [
   { key: "all", label: "Todas las categorías", symbol: "#" },
   { key: "people", label: "Personas", symbol: "P" },
   { key: "organizations", label: "Organizaciones", symbol: "O" },
+  { key: "branches", label: "Sucursales", symbol: "SU" },
+  { key: "equipment", label: "Equipos", symbol: "EQ" },
+  { key: "invoices", label: "Facturas", symbol: "FA" },
   { key: "activities", label: "Actividades", symbol: "A" },
   { key: "deals", label: "Operaciones", symbol: "OP" },
   { key: "files", label: "Archivos", symbol: "AD" },
   { key: "prospects", label: "Prospectos", symbol: "PR" },
-  { key: "products", label: "Productos", symbol: "PT" },
+  { key: "products", label: "Productos y servicios", symbol: "PT" },
 ];
 
 const RECENT_LIMIT = 8;
@@ -34,6 +40,9 @@ function compact(parts) {
 function resultUrl(category, row) {
   if (category === "people") return `/contacts/${row.id}`;
   if (category === "organizations") return `/organizations/${row.id}`;
+  if (category === "branches") return `/organizations/${row.org_id}?branch_id=${row.id}`;
+  if (category === "equipment") return `/service/doors/${row.id}`;
+  if (category === "invoices") return `/invoices/${row.id}`;
   if (category === "deals") {
     return row.operation_kind === "service" ? `/service/cases/${row.id}` : `/operations/${row.id}`;
   }
@@ -72,6 +81,19 @@ function normalizeResult(category, row) {
       detail: compact([row.ruc ? `RUC ${row.ruc}` : "", row.city, row.email, row.phone]),
     };
   }
+  if (category === "branches") return {
+    ...base, title: row.name || "Sucursal", subtitle: compact([row.org_name, row.razon_social]),
+    detail: compact([row.expedition_point && `Punto ${row.expedition_point}`, row.city, row.address]),
+  };
+  if (category === "equipment") return {
+    ...base, title: compact([row.placa_id || row.ref_int, row.nombre]) || `Equipo ${row.id}`,
+    subtitle: compact([row.org_name, row.branch_name]), detail: compact([row.marca, row.modelo, row.nro_serie, row.sector]),
+  };
+  if (category === "invoices") return {
+    ...base, title: row.invoice_number || `Factura ${row.id}`,
+    subtitle: compact([row.org_name, row.branch_name]),
+    detail: compact([row.deal_reference || row.service_reference, row.status, row.currency_code && `${row.currency_code} ${row.total_amount}`]),
+  };
   if (category === "activities") {
     return {
       ...base,

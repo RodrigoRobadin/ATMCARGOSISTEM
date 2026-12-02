@@ -5,7 +5,10 @@ import { FileText, Plus, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "../../api";
 import ServiceSheet from "./ServiceSheet.jsx";
+import DoorTechnicalPanel from "./DoorTechnicalPanel.jsx";
+import { isRpDoor } from "./doorTechnicalModel.js";
 import { MarkDealNotClosedModal } from "../../components/DealCommercialOutcomeControls.jsx";
+import { organizationIdentity } from "../../utils/organizationIdentity.js";
 
 const emptyDoor = {
   org_id: "",
@@ -15,7 +18,7 @@ const emptyDoor = {
   nro_serie: "",
   nombre: "",
   sector: "",
-  marca: "Rayflex",
+  marca: "",
   modelo: "",
   dimensiones: "",
   ancho: "",
@@ -27,196 +30,17 @@ const emptyDoor = {
   actuator_ids: [],
 };
 
-const DOOR_MODELS = [
-  'RP (Autorreparable)',
-  'RP AL 01',
-  'RP SL 01 (Sala Limpia)',
-  'RP de Emergencia (2 en 1)',
-  'Ventana de Seguridad',
-  'Vectorflex',
-  'Vector M2',
-  'Frigoiso / Frigo+',
-  'Frigomax',
-  'Puerta Seccional Isotérmica',
-  'Dockdoor / Dockiso',
-  'Nivelador de Muelle Electrohidráulico',
-  'Abrigo de Muelle',
-];
-
-const COMMON_RAPID_COMPONENTS = [
-  'Motor alto rendimiento',
-  'Encoder',
-  'Panel CLP',
-  'Fotocélulas integradas',
-  'Lona PVC flexible',
-  'Guías laterales',
-  'Bolsa inferior de sellado',
-  'Sistema de accionadores',
-];
-
-const MODEL_COMPONENTS = {
-  'RP (Autorreparable)': [
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP',
-    'Fotocélulas integradas',
-    'Sensor superior',
-    'Lona PVC flexible',
-    'Sistema autorreparable',
-    'Guías laterales autolubricantes',
-    'Bolsa inferior de sellado',
-    'Sellado perimetral',
-    'Sistema de accionadores',
-  ],
-  'RP AL 01': [
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP',
-    'Fotocélulas integradas',
-    'Sensor superior',
-    'Lona PVC flexible',
-    'Sistema autorreparable',
-    'Guías lisas continuas sin dientes',
-    'Bolsa inferior',
-    'Sellado lateral reforzado',
-    'Sistema para presión hasta 300 Pa',
-    'Sistema de accionadores',
-  ],
-  'RP SL 01 (Sala Limpia)': [
-    'Motor incorporado diseño higiénico',
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP con variador',
-    'Fotocélulas integradas',
-    'Sensor superior',
-    'Lona PVC flexible',
-    'Sistema autorreparable',
-    'Guías lisas patentadas',
-    'Bolsa inferior',
-    'Sellado total perimetral',
-    'Columnas de aluminio anodizado',
-    'Perfil compacto higiénico',
-    'Sistema presión positiva/negativa hasta 300 Pa',
-    'Sistema de accionadores',
-  ],
-  'RP de Emergencia (2 en 1)': [
-    'Motor alto rendimiento',
-    'Encoder absoluto',
-    'Panel CLP',
-    'Apertura y cierre automáticos temporizados',
-    'Fotocélulas',
-    'Sensor superior',
-    'Lona PVC flexible',
-    'Sistema autorreparable',
-    'Guías Rayflex sin cremallera',
-    'Bolsa inferior',
-    'Sistema de salida de emergencia (corte en T)',
-    'Cremallera de recomposición',
-    'Sistema de accionadores',
-  ],
-  'Vectorflex': [
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP',
-    'Fotocélulas integradas',
-    'Lona PVC flexible',
-    'Refuerzos horizontales',
-    'Bolsa inferior',
-    'Sellado perimetral',
-    'Sistema resistencia viento 60 km/h',
-    'Sistema de accionadores',
-  ],
-  'Vector M2': [
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP',
-    'Fotocélulas integradas',
-    'Sensor superior',
-    'Lona flexible sin barras metálicas',
-    'Sistema tirar/empujar',
-    'Amortiguadores tipo resorte en guías',
-    'Engranajes acoplados al motor',
-    'Guías laterales ajustadas',
-    'Bolsa inferior',
-    'Sellado reforzado',
-    'Resistencia viento hasta 115 km/h',
-    'Sistema autorreparable',
-    'Sistema de accionadores',
-  ],
-  'Frigoiso / Frigo+': [
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP',
-    'Variador de frecuencia',
-    'Sistema de deshielo',
-    'Lona isotérmica doble capa',
-    'Núcleo aislante térmico',
-    'Solapa superior de sellado',
-    'Bolsa inferior',
-    'Guías Rayflex sin cremallera',
-    'Fotocélulas integradas',
-    'Sensor superior',
-    'Sistema autorreparable',
-    'Sistema de accionadores',
-  ],
-  'Frigomax': [
-    'Motor alto rendimiento',
-    'Encoder',
-    'Panel CLP',
-    'Variador de frecuencia',
-    'Sistema de deshielo',
-    'Lona isotérmica doble capa',
-    'Núcleo aislante térmico',
-    'Solapa superior',
-    'Bolsa inferior',
-    'Guías Rayflex',
-    'Fotocélulas integradas',
-    'Sensor superior',
-    'Sistema autorreparable',
-    'Sistema de accionadores',
-  ],
-  'Ventana de Seguridad': [
-    'Motor',
-    'Encoder',
-    'Panel CLP',
-    'Pantalla UV',
-    'Llaves de seguridad Clase 4',
-    'Sistema antiintrusión',
-    'Zapatos de ajuste',
-    'Sistema integrado con robots',
-    'Estructura compacta',
-  ],
-  'Puerta Seccional Isotérmica': [
-    'Paneles isotérmicos 40mm',
-    'Gomas de sellado perimetral',
-    'Ventanas de policarbonato',
-    'Sistema antiaplastamiento de dedos',
-    'Dispositivo antirotura de muelles',
-    'Sistema anticaída',
-    'Refuerzo interior de paneles',
-    'Sistema manual / motorizado / automático',
-    'Opciones vertical / high lift / standard lift',
-  ],
-  'Dockdoor / Dockiso': [
-    'Lona PVC flexible',
-    'Tubos horizontales internos',
-    'Bolsa inferior',
-    'Sistema resistencia viento 60 km/h',
-    'Aislante térmico opcional',
-    'Sistema manual (cadena)',
-    'Botonera abrir/parar/cerrar',
-    'Polipasto manual de emergencia',
-  ],
-};
-
 export default function ServiceModule() {
   const [view, setView] = useState("pipeline"); // pipeline | doors | sheet
   const [stages, setStages] = useState([]);
   const [cases, setCases] = useState([]);
   const [doors, setDoors] = useState([]);
   const [doorSearch, setDoorSearch] = useState("");
-  const [componentTypes, setComponentTypes] = useState([]);
   const [actuatorTypes, setActuatorTypes] = useState([]);
+  const [equipmentCatalog, setEquipmentCatalog] = useState([]);
+  const [equipmentCatalogLoading, setEquipmentCatalogLoading] = useState(false);
+  const [equipmentCatalogError, setEquipmentCatalogError] = useState("");
+  const [customDoorBrand, setCustomDoorBrand] = useState(false);
   const [orgOptions, setOrgOptions] = useState([]);
   const [cityOptions, setCityOptions] = useState([]);
   const [orgSearch, setOrgSearch] = useState("");
@@ -231,9 +55,15 @@ export default function ServiceModule() {
 
   const [showDoorModal, setShowDoorModal] = useState(false);
   const [doorForm, setDoorForm] = useState(emptyDoor);
+  const [doorSheet, setDoorSheet] = useState({});
+  const [doorAttachments, setDoorAttachments] = useState([]);
+  const [pendingDoorPdf, setPendingDoorPdf] = useState(null);
+  const [pendingDoorPhotos, setPendingDoorPhotos] = useState([]);
+  const [doorSaving, setDoorSaving] = useState(false);
   const [editingDoorId, setEditingDoorId] = useState(null);
   const [doorCodePrefix, setDoorCodePrefix] = useState("");
   const [doorCodeOrgId, setDoorCodeOrgId] = useState(null);
+  const [doorCodeBranchId, setDoorCodeBranchId] = useState(null);
   const [doorNextNumber, setDoorNextNumber] = useState(1);
   const [doorCodeLocked, setDoorCodeLocked] = useState(false);
   const [doorCodeLoading, setDoorCodeLoading] = useState(false);
@@ -255,7 +85,6 @@ export default function ServiceModule() {
     door_ids: [],
     org_branch_id: "",
     scheduled_date: "",
-    stage_id: "",
   });
 
   useEffect(() => {
@@ -263,11 +92,10 @@ export default function ServiceModule() {
       setLoading(true);
       setError("");
       try {
-        const [st, cs, dr, comps, acts, orgs, cities] = await Promise.all([
+        const [st, cs, dr, acts, orgs, cities] = await Promise.all([
           api.get("/service/stages"),
           api.get("/service/cases"),
           api.get("/service/doors"),
-          api.get("/service/component-types"),
           api.get("/service/actuator-types"),
           api.get("/organizations"),
           api.get("/cities"),
@@ -275,7 +103,6 @@ export default function ServiceModule() {
         setStages(st.data || []);
         setCases(cs.data || []);
         setDoors(dr.data || []);
-        setComponentTypes(comps.data || []);
         setActuatorTypes(acts.data || []);
         setOrgOptions(Array.isArray(orgs.data) ? orgs.data : []);
         setCityOptions(Array.isArray(cities.data) ? cities.data : []);
@@ -287,6 +114,38 @@ export default function ServiceModule() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!showDoorModal) return;
+    let live = true;
+    setEquipmentCatalogLoading(true);
+    setEquipmentCatalogError("");
+    api.get("/catalog/items", { params: { active: 1, type: "PRODUCTO", limit: 1000 } })
+      .then(({ data }) => {
+        if (live) setEquipmentCatalog(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (live) setEquipmentCatalogError("No se pudo cargar el catálogo de productos.");
+      })
+      .finally(() => {
+        if (live) setEquipmentCatalogLoading(false);
+      });
+    return () => { live = false; };
+  }, [showDoorModal]);
+
+  const equipmentBrands = useMemo(() => [...new Set(
+    equipmentCatalog.map((item) => String(item.brand || "").trim()).filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b, "es")), [equipmentCatalog]);
+
+  const catalogBrand = equipmentBrands.find(
+    (brand) => brand.toLocaleLowerCase() === String(doorForm.marca || "").trim().toLocaleLowerCase()
+  );
+  const equipmentModels = useMemo(() => [...new Set(
+    equipmentCatalog
+      .filter((item) => String(item.brand || "").trim().toLocaleLowerCase() === String(doorForm.marca || "").trim().toLocaleLowerCase())
+      .map((item) => String(item.name || "").trim())
+      .filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b, "es")), [equipmentCatalog, doorForm.marca]);
 
   useEffect(() => {
     const orgId = Number(doorForm.org_id || 0);
@@ -317,6 +176,7 @@ export default function ServiceModule() {
     if (!orgId) {
       setDoorCodePrefix("");
       setDoorCodeOrgId(null);
+      setDoorCodeBranchId(null);
       setDoorNextNumber(1);
       setDoorCodeLocked(false);
       setDoorCodeError("");
@@ -325,16 +185,18 @@ export default function ServiceModule() {
     let live = true;
     setDoorCodePrefix("");
     setDoorCodeOrgId(null);
+    setDoorCodeBranchId(null);
     setDoorCodeLoading(true);
     setDoorCodeError("");
-    api.get("/service/doors/code-preview", { params: { org_id: orgId } })
+    api.get("/service/doors/code-preview", { params: { org_id: orgId, org_branch_id: doorForm.org_branch_id || undefined } })
       .then(({ data }) => {
         if (!live) return;
         setDoorCodePrefix(data.prefix || "");
         setDoorCodeOrgId(orgId);
+        setDoorCodeBranchId(data.org_branch_id || null);
         setDoorNextNumber(Number(data.next_number) || 1);
         setDoorCodeLocked(Boolean(data.prefix_locked));
-        if (!data.prefix_available) setDoorCodeError("Ese prefijo ya se usa con otro cliente. Elegí otro.");
+        if (!data.prefix_available) setDoorCodeError("El código de esta sucursal coincide con otra. Revisá su nombre.");
       })
       .catch((error) => {
         if (live) setDoorCodeError(error?.response?.data?.error || "No se pudo cargar el Código ATM.");
@@ -343,7 +205,7 @@ export default function ServiceModule() {
         if (live) setDoorCodeLoading(false);
       });
     return () => { live = false; };
-  }, [doorForm.org_id, editingDoorId, showDoorModal]);
+  }, [doorForm.org_id, doorForm.org_branch_id, editingDoorId, showDoorModal]);
 
   useEffect(() => {
     const orgId = Number(caseForm.org_id || 0);
@@ -370,13 +232,12 @@ export default function ServiceModule() {
 
   const doorLabel = (d) => {
     const parts = [
-      `EQ-${String(d.id || 0).padStart(6, "0")}`,
       d.placa_id ? `Placa ${d.placa_id}` : null,
       d.nombre || d.modelo || "Equipo",
       d.org_branch_name ? `Sucursal ${d.org_branch_name}` : "Sin sucursal",
       d.sector || null,
     ].filter(Boolean);
-    return parts.join(" | ");
+    return parts.join(" · ");
   };
 
   async function createBranchFor(kind) {
@@ -495,14 +356,9 @@ export default function ServiceModule() {
     return orgOptions.filter((o) => {
       const name = String(o.name || "").toLowerCase();
       const ruc = String(o.ruc || "").toLowerCase();
-      return name.includes(q) || ruc.includes(q);
+      return name.includes(q) || String(o.razon_social || "").toLowerCase().includes(q) || ruc.includes(q);
     });
   }, [orgOptions, orgSearch]);
-
-  const orgOptionsWithDoors = useMemo(() => {
-    const ids = new Set((doors || []).map((d) => String(d.org_id || "")));
-    return (orgOptions || []).filter((o) => ids.has(String(o.id)));
-  }, [orgOptions, doors]);
 
   const filteredDoors = useMemo(() => {
     const q = String(doorSearch || "").toLowerCase().trim();
@@ -563,36 +419,13 @@ export default function ServiceModule() {
       if (String(d.org_id) !== String(caseForm.org_id)) return false;
       if (!caseForm.org_branch_id) return !d.org_branch_id;
       return !d.org_branch_id || String(d.org_branch_id) === String(caseForm.org_branch_id);
-    });
+    }).sort((a, b) => Number(a.id) - Number(b.id));
   }, [doors, caseForm.org_id, caseForm.org_branch_id]);
 
   const selectedDoors = useMemo(() => {
     const ids = new Set((caseForm.door_ids || []).map((x) => String(x)));
     return caseDoors.filter((d) => ids.has(String(d.id)));
   }, [caseForm.door_ids, caseDoors]);
-
-  function mapComponentNamesToIds(names = []) {
-    const map = new Map(componentTypes.map((c) => [c.name, c.id]));
-    const ids = [];
-    for (const name of names) {
-      const id = map.get(name);
-      if (id) ids.push(id);
-    }
-    return Array.from(new Set(ids));
-  }
-
-  function applyModelComponents(model) {
-    const modelList = MODEL_COMPONENTS[model] || [];
-    const useCommon =
-      model &&
-      model !== 'Puerta Seccional Isotérmica' &&
-      model !== 'Dockdoor / Dockiso';
-    const names = useCommon
-      ? Array.from(new Set([...COMMON_RAPID_COMPONENTS, ...modelList]))
-      : modelList;
-    const ids = mapComponentNamesToIds(names);
-    setDoorForm((prev) => ({ ...prev, component_ids: ids }));
-  }
 
   async function onDragEnd(result) {
     const { destination, source, draggableId } = result;
@@ -630,7 +463,44 @@ export default function ServiceModule() {
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
   }
 
+  function resetDoorTechnical() {
+    setDoorSheet({});
+    setDoorAttachments([]);
+    setPendingDoorPdf(null);
+    setPendingDoorPhotos([]);
+  }
+
+  async function uploadDoorAttachment(doorId, kind, file) {
+    const form = new FormData();
+    form.append("kind", kind);
+    form.append("file", file);
+    await api.post(`/service/doors/${doorId}/technical/attachments`, form);
+  }
+
+  async function removeDoorAttachment(attachment) {
+    if (!editingDoorId || !window.confirm(`¿Quitar ${attachment.original_name}?`)) return;
+    try {
+      await api.delete(`/service/doors/${editingDoorId}/technical/attachments/${attachment.id}`);
+      setDoorAttachments((current) => current.filter((item) => item.id !== attachment.id));
+    } catch (error) {
+      alert(error?.response?.data?.error || "No se pudo quitar el adjunto");
+    }
+  }
+
+  async function clearDoorSheet() {
+    if (!window.confirm("¿Borrar los datos escritos de la ficha RP?")) return;
+    try {
+      if (editingDoorId) await api.delete(`/service/doors/${editingDoorId}/technical`);
+      setDoorSheet({});
+    } catch (error) {
+      alert(error?.response?.data?.error || "No se pudo borrar la ficha escrita");
+    }
+  }
+
   async function saveDoor() {
+    if (doorSaving) return;
+    let createdId = null;
+    let createdCode = "";
     try {
       const dims =
         doorForm.ancho && doorForm.alto
@@ -650,21 +520,42 @@ export default function ServiceModule() {
         alert("Seleccioná o escribí la marca del equipo");
         return;
       }
-      if (!editingDoorId && (doorCodeLoading || doorCodeOrgId !== Number(payload.org_id) || doorCodePrefix.length !== 3)) {
-        alert("Seleccioná un cliente y un prefijo ATM de tres letras");
+      if (!editingDoorId && (doorCodeLoading || doorCodeError || doorCodeOrgId !== Number(payload.org_id) ||
+        (payload.org_branch_id && Number(payload.org_branch_id) !== Number(doorCodeBranchId)) || !/^[A-Z]{3,4}$/.test(doorCodePrefix))) {
+        alert(doorCodeError || "Seleccioná organización y sucursal para preparar el Código ATM");
         return;
       }
-      let createdId = null;
+      if (Object.keys(doorSheet).length && !isRpDoor(payload.modelo)) {
+        alert("La ficha escrita RP solo corresponde a modelos RP");
+        return;
+      }
+      if (pendingDoorPdf && pendingDoorPdf.size > 10 * 1024 * 1024) return alert("El PDF no puede superar 10 MB");
+      if (pendingDoorPhotos.some((file) => file.size > 5 * 1024 * 1024)) return alert("Cada foto debe pesar hasta 5 MB");
+      setDoorSaving(true);
       if (editingDoorId) {
         await api.put(`/service/doors/${editingDoorId}`, payload);
       } else {
         const res = await api.post("/service/doors", payload);
         createdId = res?.data?.id || null;
+        createdCode = res?.data?.ref_int || "";
+      }
+      const savedDoorId = createdId || editingDoorId;
+      if (Object.keys(doorSheet).length) {
+        await api.put(`/service/doors/${savedDoorId}/technical`, { type: "RP", data: doorSheet });
+      }
+      if (pendingDoorPdf) {
+        await uploadDoorAttachment(savedDoorId, "technical_sheet", pendingDoorPdf);
+        setPendingDoorPdf(null);
+      }
+      for (const photo of pendingDoorPhotos) {
+        await uploadDoorAttachment(savedDoorId, "photo", photo);
+        setPendingDoorPhotos((current) => current.filter((item) => item !== photo));
       }
       const { data } = await api.get("/service/doors");
       setDoors(data || []);
       setShowDoorModal(false);
       setDoorForm(emptyDoor);
+      resetDoorTechnical();
       setEditingDoorId(null);
       if (showCaseModal && createdId && String(payload.org_id) === String(caseForm.org_id)) {
         setCaseForm((prev) => ({
@@ -674,7 +565,17 @@ export default function ServiceModule() {
         }));
       }
     } catch (e) {
-      alert(e?.response?.data?.error || "No se pudo guardar el equipo");
+      if (createdId) {
+        setEditingDoorId(createdId);
+        setDoorForm((current) => ({ ...current, ref_int: createdCode || current.ref_int }));
+      }
+      if (createdId || editingDoorId) {
+        const { data } = await api.get(`/service/doors/${createdId || editingDoorId}/technical`).catch(() => ({ data: null }));
+        setDoorAttachments(data?.attachments || []);
+      }
+      alert(`${createdId ? "El equipo se creó, pero faltó guardar parte de la ficha o los adjuntos. Volvé a guardar. " : ""}${e?.response?.data?.error || "No se pudo guardar el equipo"}`);
+    } finally {
+      setDoorSaving(false);
     }
   }
 
@@ -711,9 +612,19 @@ export default function ServiceModule() {
         component_ids: comps,
         actuator_ids: acts,
       });
+      setCustomDoorBrand(false);
+      try {
+        const { data: technical } = await api.get(`/service/doors/${doorId}/technical`);
+        setDoorSheet(technical?.sheet?.data || {});
+        setDoorAttachments(technical?.attachments || []);
+      } catch {
+        resetDoorTechnical();
+      }
+      setPendingDoorPdf(null);
+      setPendingDoorPhotos([]);
       const orgMatch = orgOptions.find((o) => String(o.id) === String(door.org_id));
       if (orgMatch) {
-        setOrgSearch(`${orgMatch.name}${orgMatch.ruc ? ` - ${orgMatch.ruc}` : ""}`);
+        setOrgSearch(organizationIdentity(orgMatch));
       } else {
         setOrgSearch("");
       }
@@ -728,6 +639,7 @@ export default function ServiceModule() {
 
   async function createCase() {
     try {
+      if (!caseForm.title) return alert("Selecciona el tipo de servicio o mantenimiento");
       if (!caseForm.org_branch_id) return alert("Selecciona una sucursal para el servicio");
       if (!caseForm.door_ids?.length) return alert("Selecciona al menos un equipo");
       await api.post("/service/cases", {
@@ -735,12 +647,11 @@ export default function ServiceModule() {
         door_ids: caseForm.door_ids,
         org_branch_id: caseForm.org_branch_id,
         scheduled_date: caseForm.scheduled_date,
-        stage_id: caseForm.stage_id,
       });
       const { data } = await api.get("/service/cases");
       setCases(data || []);
       setShowCaseModal(false);
-      setCaseForm({ title: "", org_label: "", org_id: "", org_branch_id: "", door_ids: [], scheduled_date: "", stage_id: "" });
+      setCaseForm({ title: "", org_label: "", org_id: "", org_branch_id: "", door_ids: [], scheduled_date: "" });
     } catch (e) {
       alert(e?.response?.data?.error || "No se pudo crear el servicio");
     }
@@ -796,6 +707,8 @@ export default function ServiceModule() {
             onClick={() => {
               setEditingDoorId(null);
               setDoorForm(emptyDoor);
+              resetDoorTechnical();
+              setCustomDoorBrand(false);
               setDoorModalVariant("center");
               setActiveModal("door");
               setShowDoorModal(true);
@@ -1111,6 +1024,9 @@ export default function ServiceModule() {
                         <Link className="text-blue-600 underline" to={`/service/doors/${d.id}`}>
                           Ver mantenimiento
                         </Link>
+                        <Link className="text-emerald-700 underline" to={`/service/doors/${d.id}#technical`}>
+                          Ficha técnica
+                        </Link>
                         <button className="text-emerald-700 underline" onClick={() => openEditDoor(d.id)}>
                           Editar
                         </button>
@@ -1167,7 +1083,7 @@ export default function ServiceModule() {
                     setDoorCodePrefix("");
                     setDoorNextNumber(1);
                     const match = orgOptions.find((o) => {
-                      const label = `${o.name}${o.ruc ? ` - ${o.ruc}` : ""}`;
+                      const label = organizationIdentity(o);
                       return label === val;
                     });
                     setDoorForm({
@@ -1179,7 +1095,7 @@ export default function ServiceModule() {
                 />
                 <datalist id="service-orgs">
                   {filteredOrgs.map((o) => (
-                    <option key={o.id} value={`${o.name}${o.ruc ? ` - ${o.ruc}` : ""}`} />
+                    <option key={o.id} value={organizationIdentity(o)} />
                   ))}
                 </datalist>
               </div>
@@ -1207,7 +1123,7 @@ export default function ServiceModule() {
                       className="w-24 shrink-0 rounded border px-2 py-1 uppercase disabled:bg-slate-50"
                       aria-label="Prefijo del Código ATM"
                       value={doorCodePrefix}
-                      maxLength={3}
+                      maxLength={4}
                       disabled={!doorForm.org_id || doorCodeLocked || doorCodeLoading}
                       onChange={(e) => {
                         setDoorCodePrefix(e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3));
@@ -1228,21 +1144,48 @@ export default function ServiceModule() {
                 value={doorForm.nombre} onChange={(e) => setDoorForm({ ...doorForm, nombre: e.target.value })} />
               <input className="w-full rounded border px-2 py-1" placeholder="Sector de la puerta"
                 value={doorForm.sector} onChange={(e) => setDoorForm({ ...doorForm, sector: e.target.value })} />
-              <select
-                className="w-full rounded border px-2 py-1"
-                value={doorForm.modelo}
-                onChange={(e) => {
-                  const model = e.target.value;
-                  setDoorForm({ ...doorForm, modelo: model });
-                  applyModelComponents(model);
-                }}
-              >
-                <option value="">Modelo</option>
-                {DOOR_MODELS.map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-              <div className="grid min-w-0 grid-cols-2 gap-2">
+              <div className="min-w-0 space-y-1">
+                <label className="block text-xs text-slate-500" htmlFor="service-door-brand">Marca</label>
+                <select id="service-door-brand" className="w-full rounded border px-2 py-1"
+                  value={customDoorBrand || (doorForm.marca && !catalogBrand) ? "other" : catalogBrand || ""}
+                  onChange={(e) => {
+                    const other = e.target.value === "other";
+                    setCustomDoorBrand(other);
+                    setDoorForm({ ...doorForm, marca: other ? "" : e.target.value, modelo: "" });
+                  }}
+                >
+                  <option value="">Seleccionar marca</option>
+                  {equipmentBrands.map((brand) => <option key={brand} value={brand}>{brand}</option>)}
+                  <option value="other">Otra marca</option>
+                </select>
+                {(customDoorBrand || (doorForm.marca && !catalogBrand)) && (
+                  <input className="w-full rounded border px-2 py-1" aria-label="Nombre de otra marca"
+                    placeholder="Escribir marca" maxLength={120} value={doorForm.marca}
+                    onChange={(e) => setDoorForm({ ...doorForm, marca: e.target.value, modelo: "" })} />
+                )}
+                {equipmentCatalogError && <div className="text-xs text-red-600" role="alert">{equipmentCatalogError}</div>}
+              </div>
+              <div className="min-w-0 space-y-1">
+                <label className="block text-xs text-slate-500" htmlFor="service-door-model">Modelo</label>
+                {customDoorBrand || (doorForm.marca && !catalogBrand && !equipmentCatalogLoading) ? (
+                  <input id="service-door-model" className="w-full rounded border px-2 py-1"
+                    placeholder="Modelo del equipo" value={doorForm.modelo}
+                    onChange={(e) => setDoorForm({ ...doorForm, modelo: e.target.value })} />
+                ) : (
+                  <select id="service-door-model" className="w-full rounded border px-2 py-1"
+                    value={doorForm.modelo}
+                    onChange={(e) => setDoorForm({ ...doorForm, modelo: e.target.value })}
+                    disabled={!doorForm.marca || equipmentCatalogLoading || Boolean(equipmentCatalogError)}
+                  >
+                    <option value="">{equipmentCatalogLoading ? "Cargando modelos..." : "Seleccionar modelo"}</option>
+                    {equipmentModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                    {doorForm.modelo && !equipmentModels.includes(doorForm.modelo) && (
+                      <option value={doorForm.modelo}>{doorForm.modelo} (modelo anterior)</option>
+                    )}
+                  </select>
+                )}
+              </div>
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)] md:col-span-2">
                 <input
                   className="min-w-0 w-full border rounded px-2 py-1"
                   placeholder="Ancho"
@@ -1255,26 +1198,11 @@ export default function ServiceModule() {
                   value={doorForm.alto}
                   onChange={(e) => setDoorForm({ ...doorForm, alto: e.target.value })}
                 />
+                <input className="min-w-0 w-full rounded border px-2 py-1" placeholder="Placa O.S."
+                  value={doorForm.placa_id} onChange={(e) => setDoorForm({ ...doorForm, placa_id: e.target.value })} />
               </div>
-              <input className="w-full rounded border px-2 py-1" placeholder="Nro. de serie"
+              <input className="w-full rounded border px-2 py-1 md:col-span-2" placeholder="Nro. de serie"
                 value={doorForm.nro_serie} onChange={(e) => setDoorForm({ ...doorForm, nro_serie: e.target.value })} />
-              <input className="w-full rounded border px-2 py-1" placeholder="Placa O.S."
-                value={doorForm.placa_id} onChange={(e) => setDoorForm({ ...doorForm, placa_id: e.target.value })} />
-              <div className="space-y-1 md:col-span-2">
-                <label className="block text-xs text-slate-500" htmlFor="service-door-brand">Marca</label>
-                <select id="service-door-brand" className="w-full rounded border px-2 py-1"
-                  value={doorForm.marca === "Rayflex" ? "Rayflex" : "other"}
-                  onChange={(e) => setDoorForm({ ...doorForm, marca: e.target.value === "Rayflex" ? "Rayflex" : "" })}
-                >
-                  <option value="Rayflex">Rayflex</option>
-                  <option value="other">Otra marca</option>
-                </select>
-                {doorForm.marca !== "Rayflex" && (
-                  <input className="w-full rounded border px-2 py-1" aria-label="Nombre de otra marca"
-                    placeholder="Escribir marca" maxLength={120} value={doorForm.marca}
-                    onChange={(e) => setDoorForm({ ...doorForm, marca: e.target.value })} />
-                )}
-              </div>
               <div className="space-y-1">
                 <label className="text-xs text-slate-500">Fecha de instalación</label>
                 <input
@@ -1294,27 +1222,6 @@ export default function ServiceModule() {
                     setDoorForm({ ...doorForm, fecha_ultimo_mantenimiento: e.target.value })
                   }
                 />
-              </div>
-            </div>
-
-            <div className="mt-3">
-              <div className="text-sm font-semibold mb-1">Componentes</div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-40 overflow-auto border rounded p-2">
-                {componentTypes.map((c) => (
-                  <label key={c.id} className="text-xs flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={doorForm.component_ids.includes(c.id)}
-                      onChange={() =>
-                        setDoorForm((prev) => ({
-                          ...prev,
-                          component_ids: toggleId(prev.component_ids, c.id),
-                        }))
-                      }
-                    />
-                    <span>{c.name}</span>
-                  </label>
-                ))}
               </div>
             </div>
 
@@ -1339,9 +1246,30 @@ export default function ServiceModule() {
               </div>
             </div>
 
+            <DoorTechnicalPanel
+              door={{
+                id: editingDoorId,
+                ...doorForm,
+                org_name: orgOptions.find((org) => String(org.id) === String(doorForm.org_id))?.name,
+                org_ruc: orgOptions.find((org) => String(org.id) === String(doorForm.org_id))?.ruc,
+                org_phone: orgOptions.find((org) => String(org.id) === String(doorForm.org_id))?.phone,
+                org_address: orgOptions.find((org) => String(org.id) === String(doorForm.org_id))?.address,
+                org_branch_name: doorBranches.find((branch) => String(branch.id) === String(doorForm.org_branch_id))?.name,
+              }}
+              sheet={doorSheet}
+              onSheetChange={setDoorSheet}
+              onClearSheet={clearDoorSheet}
+              attachments={doorAttachments}
+              pendingPdf={pendingDoorPdf}
+              setPendingPdf={setPendingDoorPdf}
+              pendingPhotos={pendingDoorPhotos}
+              setPendingPhotos={setPendingDoorPhotos}
+              onRemoveAttachment={removeDoorAttachment}
+            />
+
             <div className="atm-service-form-actions mt-4 flex justify-end gap-2">
               <button className="btn" onClick={() => setShowDoorModal(false)}>Cancelar</button>
-              <button className="btn btn-primary" onClick={saveDoor}>Guardar</button>
+              <button className="btn btn-primary" disabled={doorSaving} onClick={saveDoor}>{doorSaving ? "Guardando..." : "Guardar"}</button>
             </div>
           </div>
           {doorModalVariant !== "side" && doorForm.org_id && renderBranchQuickCreatePanel("door")}
@@ -1357,14 +1285,20 @@ export default function ServiceModule() {
             <div className="atm-service-form-header flex items-center justify-between mb-2"><div><div className="atm-form-eyebrow">Servicio y mantenimiento</div><div className="atm-form-title">Nuevo servicio</div></div><button type="button" className="atm-form-icon-close" aria-label="Cerrar formulario de servicio" title="Cerrar" onClick={() => setShowCaseModal(false)}><X size={18} aria-hidden="true" /></button></div>
             <div className="atm-service-form-fields grid grid-cols-1 gap-3">
               <label className="space-y-1">
-                <span className="block text-xs text-slate-500">Título del servicio o mantenimiento</span>
-                <input
-                  className="w-full rounded border px-2 py-1"
+                <span className="block text-xs text-slate-500">Servicio o mantenimiento</span>
+                <select
+                  className="w-full rounded border bg-white px-2 py-1"
                   value={caseForm.title}
                   onChange={(event) => setCaseForm({ ...caseForm, title: event.target.value })}
-                  maxLength={255}
-                  placeholder="Ej.: Mantenimiento preventivo de portones"
-                />
+                  required
+                >
+                  <option value="">Seleccionar</option>
+                  <option value="Instalación">Instalación</option>
+                  <option value="Mantenimiento">Mantenimiento</option>
+                  <option value="Reparación">Reparación</option>
+                  <option value="Reparación más mantenimiento">Reparación más mantenimiento</option>
+                  <option value="Revisión">Revisión</option>
+                </select>
               </label>
               <div className="space-y-1">
                 <label className="text-xs text-slate-500">Organizacion</label>
@@ -1375,8 +1309,8 @@ export default function ServiceModule() {
                   value={caseForm.org_label || ""}
                   onChange={(e) => {
                     const val = e.target.value;
-                    const match = orgOptionsWithDoors.find((o) => {
-                      const label = `${o.name}${o.ruc ? ` - ${o.ruc}` : ""}`;
+                    const match = orgOptions.find((o) => {
+                      const label = organizationIdentity(o);
                       return label === val;
                     });
                     setCaseForm({
@@ -1389,8 +1323,8 @@ export default function ServiceModule() {
                   }}
                 />
                 <datalist id="service-case-orgs">
-                  {orgOptionsWithDoors.map((o) => (
-                    <option key={o.id} value={`${o.name}${o.ruc ? ` - ${o.ruc}` : ""}`} />
+                  {orgOptions.map((o) => (
+                    <option key={o.id} value={organizationIdentity(o)} />
                   ))}
                 </datalist>
               </div>
@@ -1413,10 +1347,11 @@ export default function ServiceModule() {
               </div>
               <div className="atm-service-form-group border rounded p-2">
                 <div className="flex items-center justify-between mb-2">
-                  <div className="text-xs text-slate-500">Equipos del cliente</div>
+                  <div className="text-xs text-slate-500">Equipos del cliente ({caseDoors.length})</div>
                   <button
                     type="button"
-                    className="text-xs text-blue-600 hover:underline"
+                    className="text-xs text-blue-600 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={!caseForm.org_id}
                     onClick={() => {
                       setEditingDoorId(null);
                       setDoorForm({
@@ -1424,6 +1359,8 @@ export default function ServiceModule() {
                         org_id: caseForm.org_id || "",
                         org_branch_id: caseForm.org_branch_id || "",
                       });
+                      resetDoorTechnical();
+                      setCustomDoorBrand(false);
                       setOrgSearch(caseForm.org_label || "");
                       setDoorModalVariant("side");
                       setActiveModal("door");
@@ -1435,12 +1372,16 @@ export default function ServiceModule() {
                 </div>
                 <div className="max-h-40 overflow-auto space-y-1">
                   {caseDoors.length === 0 && (
-                    <div className="text-xs text-slate-400">No hay equipos para esta organización</div>
+                    <div className="text-xs text-slate-500">
+                      {caseForm.org_id
+                        ? "No hay equipos cargados. Agregá el primero para crear el servicio."
+                        : "Seleccioná una organización para ver sus equipos."}
+                    </div>
                   )}
-                  {caseDoors.map((d) => {
+                  {caseDoors.map((d, index) => {
                     const checked = (caseForm.door_ids || []).includes(d.id);
                     return (
-                      <label key={d.id} className="flex items-center gap-2 text-sm">
+                      <label key={d.id} className="flex min-w-0 items-center gap-2 text-sm">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -1451,14 +1392,15 @@ export default function ServiceModule() {
                             setCaseForm({ ...caseForm, door_ids: next });
                           }}
                         />
-                        <span className="truncate">{doorLabel(d)}</span>
+                        <span className="w-6 shrink-0 text-right font-semibold tabular-nums text-emerald-700">{String(index + 1).padStart(2, "0")}</span>
+                        <span className="min-w-0 flex-1 truncate" title={doorLabel(d)}>{doorLabel(d)}</span>
                       </label>
                     );
                   })}
                 </div>
                 {selectedDoors.length > 0 && (
                   <div className="mt-3">
-                    <div className="text-xs text-slate-500 mb-2">Seleccionadas</div>
+                    <div className="text-xs text-slate-500 mb-2">Seleccionadas ({selectedDoors.length})</div>
                     <div className="flex flex-wrap gap-2">
                       {selectedDoors.map((d) => (
                         <Link
@@ -1466,7 +1408,7 @@ export default function ServiceModule() {
                           to={`/service/doors/${d.id}`}
                           className="px-2 py-1 text-xs bg-slate-100 rounded hover:bg-slate-200"
                         >
-                          {doorLabel(d)}
+                          {String(caseDoors.indexOf(d) + 1).padStart(2, "0")} · {doorLabel(d)}
                         
                         </Link>
                       ))}
@@ -1474,18 +1416,12 @@ export default function ServiceModule() {
                   </div>
                 )}
               </div>
-              <label className="space-y-1"><span className="block text-xs text-slate-500">Etapa inicial</span>
-                <select
-                  className="w-full border rounded px-2 py-1"
-                  value={caseForm.stage_id}
-                  onChange={(e) => setCaseForm({ ...caseForm, stage_id: e.target.value })}
-                >
-                  <option value="">Seleccionar etapa</option>
-                  {stages.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </label>
+              <div className="space-y-1">
+                <div className="text-xs text-slate-500">Etapa inicial</div>
+                <div className="w-full rounded border bg-slate-50 px-2 py-1 text-slate-700" aria-label="Etapa inicial: A cotizar">
+                  A cotizar
+                </div>
+              </div>
               <label className="space-y-1"><span className="block text-xs text-slate-500">Fecha programada</span>
                 <input
                   type="date"

@@ -1,5 +1,5 @@
 // client/src/pages/OrganizationDetail.jsx
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api } from '../api';
 import AccountExecutiveSelect from '../components/AccountExecutiveSelect.jsx';
@@ -381,13 +381,16 @@ export default function OrganizationDetail() {
   const [fleteRoutesLoading, setFleteRoutesLoading] = useState(false);
 
   // Sucursales de la organizacion
-  const emptyBranchDraft = { name: '', address: '', city: '', city_id: '', country: '', phone: '', email: '', latitude: '', longitude: '', maps_url: '', is_default: 0 };
+  const emptyBranchDraft = { name: '', address: '', city: '', city_id: '', country: '', phone: '', email: '', latitude: '', longitude: '', maps_url: '', expedition_point: '', contact_ids: [], is_default: 0 };
   const [branches, setBranches] = useState([]);
   const [cities, setCities] = useState([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [branchDraft, setBranchDraft] = useState(emptyBranchDraft);
   const [branchSaving, setBranchSaving] = useState(false);
   const [editingBranchId, setEditingBranchId] = useState(null);
+  const [branchPanelOpen, setBranchPanelOpen] = useState(false);
+  const [branchDoors, setBranchDoors] = useState([]);
+  const openedBranchFromSearch = useRef(false);
 
   // === helpers de carga ===
   async function loadOrg() {
@@ -456,8 +459,13 @@ export default function OrganizationDetail() {
   }
 
   async function loadCities() {
-    const { data } = await api.get('/cities');
-    setCities(Array.isArray(data) ? data : []);
+    try {
+      const { data } = await api.get('/cities');
+      setCities(Array.isArray(data) ? data : []);
+    } catch (error) {
+      console.warn('[organizations] No se pudo cargar el catálogo de ciudades', error);
+      setCities([]);
+    }
   }
   async function loadBranches() {
     setBranchesLoading(true);
@@ -474,6 +482,23 @@ export default function OrganizationDetail() {
   function resetBranchForm() {
     setBranchDraft(emptyBranchDraft);
     setEditingBranchId(null);
+    setBranchPanelOpen(false);
+    setBranchDoors([]);
+  }
+
+  function newBranch() {
+    setEditingBranchId(null);
+    setBranchDraft({ ...emptyBranchDraft, name: org?.name || '', country: org?.country || '' });
+    setBranchDoors([]);
+    setBranchPanelOpen(true);
+  }
+
+  async function loadBranchDoors(branchId) {
+    try {
+      const { data } = await api.get('/service/doors', { params: { org_id: Number(id) } });
+      const rows = Array.isArray(data) ? data : (data?.items || []);
+      setBranchDoors(rows.filter((door) => Number(door.org_branch_id) === Number(branchId)));
+    } catch { setBranchDoors([]); }
   }
 
   async function saveBranch() {
@@ -488,6 +513,8 @@ export default function OrganizationDetail() {
       latitude: branchDraft.latitude === '' ? null : Number(branchDraft.latitude),
       longitude: branchDraft.longitude === '' ? null : Number(branchDraft.longitude),
       maps_url: (branchDraft.maps_url || '').trim(),
+      expedition_point: branchDraft.expedition_point || null,
+      contact_ids: branchDraft.contact_ids,
       is_default: branchDraft.is_default ? 1 : 0,
     };
     if (!payload.name && !payload.address) {
@@ -507,14 +534,16 @@ export default function OrganizationDetail() {
       }
       resetBranchForm();
       await loadBranches();
-    } catch {
-      alert('No se pudo guardar la sucursal.');
+    } catch (error) {
+      alert(error?.response?.data?.error || 'No se pudo guardar la sucursal.');
     } finally {
       setBranchSaving(false);
     }
   }
 
   function editBranch(branch) {
+    setBranchPanelOpen(true);
+    loadBranchDoors(branch.id);
     setEditingBranchId(branch.id);
     setBranchDraft({
       name: branch.name || '',
@@ -527,9 +556,18 @@ export default function OrganizationDetail() {
       latitude: branch.latitude ?? '',
       longitude: branch.longitude ?? '',
       maps_url: branch.maps_url || '',
+      expedition_point: branch.expedition_point || '',
+      contact_ids: branch.contact_ids || [],
       is_default: branch.is_default ? 1 : 0,
     });
   }
+
+  useEffect(() => {
+    const branchId = Number(new URLSearchParams(window.location.search).get('branch_id'));
+    if (!branchId || openedBranchFromSearch.current || !org || !branches.length) return;
+    const branch = branches.find((item) => Number(item.id) === branchId);
+    if (branch) { openedBranchFromSearch.current = true; editBranch(branch); }
+  }, [branches, org]);
 
   async function deleteBranch(branch) {
     if (!window.confirm(`Eliminar la sucursal ${branch.name || branch.address || branch.id}?`)) return;
@@ -537,8 +575,8 @@ export default function OrganizationDetail() {
       await api.delete(`/organizations/${id}/branches/${branch.id}`);
       if (editingBranchId === branch.id) resetBranchForm();
       await loadBranches();
-    } catch {
-      alert('No se pudo eliminar la sucursal.');
+    } catch (error) {
+      alert(error?.response?.data?.error || 'No se pudo eliminar la sucursal.');
     }
   }
   // ===== NOTAS: lectura =====
@@ -597,14 +635,11 @@ export default function OrganizationDetail() {
     (async () => {
       try {
         setLoading(true);
+        setErr('');
         await loadOrg();
-        await loadOrgDeals();
-        await loadCustomFields();
-        await loadFleteRoutes();
-        await loadBranches();
-        await loadCities();
+        await Promise.all([loadOrgDeals(), loadCustomFields(), loadFleteRoutes(), loadBranches(), loadCities()]);
       } catch (e) {
-        if (!cancel) setErr('No se pudo cargar la organización.');
+        if (!cancel) setErr(e?.response?.data?.error || 'No se pudo cargar la organización.');
       } finally {
         if (!cancel) setLoading(false);
       }
@@ -816,7 +851,7 @@ export default function OrganizationDetail() {
                 {org.razon_social || org.name || '—'}
               </div>
               <div className="text-xs text-slate-600 truncate">
-                Ejecutivo: {accountExec?.name || (execLoading ? 'Cargando...' : 'Sin asignar')} · Visibilidad:{' '}
+                {org.name && org.razon_social && org.name !== org.razon_social ? `${org.name} · ` : ''}RUC: {org.ruc || 'Sin RUC'} · Ejecutivo: {accountExec?.name || (execLoading ? 'Cargando...' : 'Sin asignar')} · Visibilidad:{' '}
                 {org.visibility || 'empresa'}
               </div>
             </div>
@@ -956,7 +991,8 @@ export default function OrganizationDetail() {
           {/* Sucursales */}
           <section className="rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-900">
             <header className="px-4 py-3 border-b font-medium flex items-center justify-between">
-              <span>Sucursales</span>
+              <span>Sucursales · {org.name || org.razon_social}</span>
+              <button type="button" className="text-sm text-emerald-700 hover:underline" onClick={newBranch}>Agregar sucursal</button>
               {branchesLoading && <span className="text-xs text-slate-500">Cargando...</span>}
             </header>
             <div className="p-4 space-y-3">
@@ -965,13 +1001,14 @@ export default function OrganizationDetail() {
               ) : null}
 
               {branches.map((branch) => (
-                <div key={branch.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                <div key={branch.id} className="border-b border-slate-200 py-3 text-sm last:border-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-medium text-slate-900 break-words">
-                        {branch.name || 'Sucursal sin nombre'}
+                        <button type="button" className="text-left text-emerald-800 hover:underline" onClick={() => editBranch(branch)}>{branch.name || 'Sucursal sin nombre'}</button>
                         {branch.is_default ? <Badge>Predeterminada</Badge> : null}
                       </div>
+                      {branch.expedition_point && <div className="text-xs text-slate-500">Punto de sucursal {branch.expedition_point}</div>}
                       <div className="mt-1 text-xs text-slate-600 break-words">
                         {[branch.address, branch.city, branch.country].filter(Boolean).join(' - ') || 'Sin direccion'}
                       </div>
@@ -994,12 +1031,17 @@ export default function OrganizationDetail() {
                 </div>
               ))}
 
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+              {branchPanelOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) resetBranchForm(); }}>
+                <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-lg bg-white p-5 shadow-xl" role="dialog" aria-modal="true" aria-label={editingBranchId ? 'Detalle de sucursal' : 'Agregar sucursal'}>
                 <div className="text-sm font-medium text-slate-900">
-                  {editingBranchId ? 'Editar sucursal' : 'Agregar sucursal'}
+                  {editingBranchId ? 'Detalle de sucursal' : 'Agregar sucursal'}
                 </div>
+                <div className="my-3 text-sm text-slate-600">{org.razon_social || org.name} · RUC {org.ruc || 'Sin RUC'} · Nombre de empresa: {org.name || 'Sin nombre comercial'}</div>
                 <div className="grid grid-cols-1 gap-2">
+                  <label className="text-xs text-slate-600">Nombre de sucursal (ej. {org.name || 'Empresa'} CDE)</label>
                   <input className="w-full rounded-lg border px-3 py-2 text-sm" placeholder="Nombre de sucursal" value={branchDraft.name} onChange={(e) => setBranchDraft((prev) => ({ ...prev, name: e.target.value }))} />
+                  <label className="text-xs text-slate-600">Punto de sucursal (único dentro de esta organización)</label>
+                  <input className="w-full rounded-lg border px-3 py-2 text-sm" inputMode="numeric" maxLength={3} pattern="[0-9]{3}" placeholder="001" value={branchDraft.expedition_point} onChange={(e) => setBranchDraft((prev) => ({ ...prev, expedition_point: e.target.value.replace(/\D/g, '').slice(0, 3) }))} />
                   <input className="w-full rounded-lg border px-3 py-2 text-sm" placeholder="Direccion" value={branchDraft.address} onChange={(e) => setBranchDraft((prev) => ({ ...prev, address: e.target.value }))} />
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     <select className="w-full rounded-lg border px-3 py-2 text-sm" value={branchDraft.city_id || ''} onChange={(e) => {
@@ -1024,14 +1066,25 @@ export default function OrganizationDetail() {
                     <input type="checkbox" checked={!!branchDraft.is_default} onChange={(e) => setBranchDraft((prev) => ({ ...prev, is_default: e.target.checked ? 1 : 0 }))} />
                     Marcar como sucursal predeterminada
                   </label>
+                  <div className="border-t pt-3 text-sm font-medium">Contactos de la sucursal</div>
+                  <div className="grid max-h-36 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                    {(org.contacts || []).map((contact) => <label key={contact.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={branchDraft.contact_ids.includes(contact.id)} onChange={(event) => setBranchDraft((prev) => ({ ...prev, contact_ids: event.target.checked ? [...prev.contact_ids, contact.id] : prev.contact_ids.filter((value) => value !== contact.id) }))} />{contact.name}</label>)}
+                    {!org.contacts?.length && <span className="text-sm text-slate-500">No hay contactos cargados en la organización.</span>}
+                  </div>
+                  {editingBranchId && <>
+                    <div className="border-t pt-3 text-sm font-medium">Equipos · {branchDoors.length}</div>
+                    {branchDoors.map((door, index) => <Link key={door.id} className="text-sm text-emerald-700 hover:underline" to={`/service/doors/${door.id}`}>{index + 1}. {door.placa_id || door.ref_int || door.nombre || `Equipo ${door.id}`}</Link>)}
+                    <Link className="text-sm text-emerald-700 hover:underline" to={`/account-statement?organization_id=${id}&org_branch_id=${editingBranchId}&status=todos`}>Ver estado de cuenta de esta sucursal</Link>
+                  </>}
                 </div>
                 <div className="flex items-center justify-end gap-2">
-                  {editingBranchId ? <button type="button" className="px-3 py-2 text-sm rounded-lg border" onClick={resetBranchForm}>Cancelar</button> : null}
+                  <button type="button" className="px-3 py-2 text-sm rounded-lg border" onClick={resetBranchForm}>Cerrar</button>
                   <button type="button" className="px-3 py-2 text-sm rounded-lg bg-black text-white disabled:opacity-50" onClick={saveBranch} disabled={branchSaving}>
                     {branchSaving ? 'Guardando...' : editingBranchId ? 'Guardar cambios' : 'Agregar sucursal'}
                   </button>
                 </div>
-              </div>
+                </div>
+              </div>}
             </div>
           </section>
           {isFreightOrg && (
@@ -1460,6 +1513,7 @@ function InlineCFEditor({ cf, onSave }) {
 
 function EditOrgModal({ org, onClose, onSaved }) {
   const [form, setForm] = useState({
+    razon_social: org.razon_social || '',
     name: org.name || '',
     industry: org.industry || '',
     phone: org.phone || '',
@@ -1637,7 +1691,12 @@ function EditOrgModal({ org, onClose, onSaved }) {
         )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="block text-sm">
-            Nombre
+            Razón social
+            <input className="w-full border rounded-lg px-3 py-2" value={form.razon_social}
+              onChange={(e) => upd('razon_social', e.target.value.toUpperCase())} />
+          </label>
+          <label className="block text-sm">
+            Nombre de empresa / fantasía
             <input
               className="w-full border rounded-lg px-3 py-2"
               value={form.name}

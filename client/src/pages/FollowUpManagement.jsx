@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { organizationIdentity } from '../utils/organizationIdentity.js';
 import { useAuth } from '../auth.jsx';
 import VisitForm from '../components/visits/VisitForm.jsx';
 import VisitsList from '../components/visits/VisitsList.jsx';
@@ -152,7 +153,7 @@ export function CallForm({ call, orgs, contacts, deals, onClose, onSaved }) {
           <label className="text-sm">Organizacion
             <select value={form.org_id} onChange={(event) => { patch('org_id', event.target.value); patch('contact_id', ''); patch('deal_id', ''); }} className="mt-1 w-full rounded border px-3 py-2">
               <option value="">Sin organizacion</option>
-              {orgs.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              {orgs.map((item) => <option key={item.id} value={item.id}>{organizationIdentity(item)}</option>)}
             </select>
           </label>
           <label className="text-sm">Contacto / cliente
@@ -441,7 +442,7 @@ export default function FollowUpManagement() {
             <div className="border-b px-4 py-3 font-semibold">Nota de seguimiento</div>
             <form onSubmit={saveNote} className="space-y-3 p-4">
               <div className="grid gap-2 sm:grid-cols-3">
-                <select value={noteForm.org_id} onChange={(e)=>setNoteForm({...noteForm,org_id:e.target.value,contact_id:'',deal_id:''})} className="rounded border px-2 py-2 text-sm"><option value="">Organizacion</option>{orgs.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select>
+                <select value={noteForm.org_id} onChange={(e)=>setNoteForm({...noteForm,org_id:e.target.value,contact_id:'',deal_id:''})} className="rounded border px-2 py-2 text-sm"><option value="">Organizacion</option>{orgs.map((item)=><option key={item.id} value={item.id}>{organizationIdentity(item)}</option>)}</select>
                 <select value={noteForm.contact_id} onChange={(e)=>setNoteForm({...noteForm,contact_id:e.target.value})} className="rounded border px-2 py-2 text-sm"><option value="">Contacto</option>{contacts.filter((item)=>!noteForm.org_id||String(item.org_id)===String(noteForm.org_id)).map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select>
                 <select value={noteForm.deal_id} onChange={(e)=>setNoteForm({...noteForm,deal_id:e.target.value})} className="rounded border px-2 py-2 text-sm"><option value="">Operacion</option>{deals.filter((item)=>!noteForm.org_id||String(item.org_id)===String(noteForm.org_id)).map((item)=><option key={item.id} value={item.id}>{item.reference||`OP #${item.id}`}</option>)}</select>
               </div>
@@ -476,7 +477,7 @@ export default function FollowUpManagement() {
           <label className="text-xs">Estado<select value={filters.status} onChange={(e)=>setFilters({...filters,status:e.target.value})} className="mt-1 block rounded border px-2 py-1.5 text-sm"><option value="">Activas</option><option value="pending_result">Pendiente resultado</option><option value="completed">Completada</option><option value="invalidated">Invalidada</option></select></label>
           <label className="text-xs">Origen<select value={filters.source} onChange={(e)=>setFilters({...filters,source:e.target.value})} className="mt-1 block rounded border px-2 py-1.5 text-sm"><option value="">Todos</option><option value="mobile">Movil</option><option value="web">Web</option><option value="legacy">Legacy</option></select></label>
           <label className="text-xs">Tarea<select value={filters.task_status} onChange={(e)=>setFilters({...filters,task_status:e.target.value})} className="mt-1 block rounded border px-2 py-1.5 text-sm"><option value="">Todas</option><option value="pending">Pendiente</option><option value="done">Completada</option><option value="canceled">Cancelada</option><option value="sin_tarea">Sin tarea</option></select></label>
-          <label className="text-xs">Organizacion<select value={filters.org_id} onChange={(e)=>setFilters({...filters,org_id:e.target.value,contact_id:'',deal_id:''})} className="mt-1 block max-w-[200px] rounded border px-2 py-1.5 text-sm"><option value="">Todas</option>{orgs.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          <label className="text-xs">Organizacion<select value={filters.org_id} onChange={(e)=>setFilters({...filters,org_id:e.target.value,contact_id:'',deal_id:''})} className="mt-1 block max-w-[200px] rounded border px-2 py-1.5 text-sm"><option value="">Todas</option>{orgs.map((item)=><option key={item.id} value={item.id}>{organizationIdentity(item)}</option>)}</select></label>
           <label className="text-xs">Contacto<select value={filters.contact_id} onChange={(e)=>setFilters({...filters,contact_id:e.target.value})} className="mt-1 block max-w-[180px] rounded border px-2 py-1.5 text-sm"><option value="">Todos</option>{contacts.filter((item)=>!filters.org_id||String(item.org_id)===String(filters.org_id)).map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label className="text-xs">Operacion<select value={filters.deal_id} onChange={(e)=>setFilters({...filters,deal_id:e.target.value})} className="mt-1 block max-w-[180px] rounded border px-2 py-1.5 text-sm"><option value="">Todas</option>{deals.filter((item)=>!filters.org_id||String(item.org_id)===String(filters.org_id)).map((item)=><option key={item.id} value={item.id}>{item.reference||`OP #${item.id}`}</option>)}</select></label>
           <label className="min-w-[220px] flex-1 text-xs">Buscar<input value={filters.q} onChange={(e)=>setFilters({...filters,q:e.target.value})} placeholder="Cliente, contexto, operacion..." className="mt-1 block w-full rounded border px-2 py-1.5 text-sm" /></label>

@@ -112,6 +112,8 @@ function normalizeItems(items = [], fallbackCurrency = 'USD') {
       const currency = String(item.currency || item.moneda || fallbackCurrency || 'USD').toUpperCase();
       return {
         product: item.product || item.servicio || item.name || 'Item',
+        equipmentName: String(item.equipment_name || '').trim(),
+        sector: String(item.sector || '').trim(),
         quantity,
         unit: item.unit || item.unidad || 'UNIDAD',
         description:
@@ -201,7 +203,7 @@ function resolveChromePath() {
   return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
 
-function buildHtml(payload, branding) {
+export function buildFormalQuoteHtml(payload, branding) {
   const currencyCode = String(payload.currency_code || payload.total_currency || 'USD').toUpperCase();
   const items = normalizeItems(payload.items, currencyCode);
   const totalAmount = toNumber(
@@ -225,7 +227,11 @@ function buildHtml(payload, branding) {
             <td>${escapeHtml(item.product)}</td>
             <td class="center">${escapeHtml(item.quantity)}</td>
             <td class="center">${escapeHtml(item.unit)}</td>
-            <td class="small">${escapeHtml(item.description || '-')}</td>
+            <td class="small">
+              ${item.equipmentName ? `<div><strong>Nombre:</strong> ${escapeHtml(item.equipmentName)}</div>` : ''}
+              ${item.sector ? `<div><strong>Sector:</strong> ${escapeHtml(item.sector)}</div>` : ''}
+              ${escapeHtml(item.description || (!item.equipmentName && !item.sector ? '-' : ''))}
+            </td>
             <td class="center">${escapeHtml(item.currency)}</td>
             <td class="right">${formatMoney(item.unitPrice, item.currency)}</td>
             <td class="right">${formatMoney(item.total, item.currency)}</td>
@@ -444,7 +450,7 @@ function buildHtml(payload, branding) {
 
 export async function buildFormalQuotePdfBuffer(payload = {}) {
   const branding = await getBranding();
-  const html = buildHtml(payload, branding);
+  const html = buildFormalQuoteHtml(payload, branding);
   const executablePath = resolveChromePath();
   if (!executablePath) {
     throw new Error('Chrome/Edge no encontrado. Define PUPPETEER_EXECUTABLE_PATH o instala Chrome.');

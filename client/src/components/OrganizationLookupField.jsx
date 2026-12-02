@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { organizationIdentity } from "../utils/organizationIdentity";
 
 function normalizeOrganizations(data) {
   const rows = Array.isArray(data)
@@ -11,12 +12,13 @@ function normalizeOrganizations(data) {
     .map((row) => {
       if (!row) return null;
       const id = row.id ?? row.org_id ?? row.organization_id ?? null;
-      const name = row.razon_social || row.name || row.org_name || null;
+      const name = row.name || row.razon_social || row.org_name || null;
       if (!id || !name) return null;
       return {
         id: Number(id),
         name: String(name),
         razon_social: row.razon_social || row.name || "",
+        display: organizationIdentity(row),
         ruc: row.ruc || "",
         tipo_org: row.tipo_org || "",
       };
@@ -152,7 +154,7 @@ export default function OrganizationLookupField({
                 setOpen(false);
               }}
             >
-              <div className="font-medium">{row.name}</div>
+              <div className="font-medium">{row.display}</div>
               <div className="text-xs text-slate-500">
                 {row.tipo_org || "Sin tipo"}
                 {row.ruc ? ` • RUC: ${row.ruc}` : ""}

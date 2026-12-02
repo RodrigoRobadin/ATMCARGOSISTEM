@@ -1,4 +1,5 @@
 ﻿import React, { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../../api";
 
 const TYPES = [
@@ -147,6 +148,8 @@ function Field({ label, children, hint }) {
 }
 
 export default function ProductsServices() {
+  const [searchParams] = useSearchParams();
+  const requestedItemId = searchParams.get("item_id");
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [onlyActive, setOnlyActive] = useState(true);
@@ -199,9 +202,9 @@ export default function ProductsServices() {
   };
 
   useEffect(() => {
-    load({ preserveSelection: true });
+    load({ preserveSelection: true, forceSelectId: requestedItemId });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onlyActive]);
+  }, [onlyActive, requestedItemId]);
 
   useEffect(() => {
     if (!rows.length && !draft) setDraft(createEmptyItem());

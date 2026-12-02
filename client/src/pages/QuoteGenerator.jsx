@@ -115,6 +115,7 @@ function normalizeQuoteDate(raw) {
 }
 
 function displayQuoteDate(raw) {
+  if (!raw) return '';
   const [year, month, day] = normalizeQuoteDate(raw).split('-');
   return `${day}/${month}/${year}`;
 }
@@ -379,7 +380,7 @@ export default function QuoteGenerator(){
   // Cabecera
   const [cliente, setCliente] = useState('');
   const [contacto, setContacto] = useState('');
-  const [fecha, setFecha] = useState(todayInParaguayIso);
+  const [fecha, setFecha] = useState('');
   const [ref, setRef] = useState('');
   const [incoterm, setIncoterm] = useState('EXW');
 
@@ -457,7 +458,7 @@ export default function QuoteGenerator(){
     (async () => {
       setLoading(true);
       try {
-        const [{ data: detail }, cfRes, csMaybe] = await Promise.all([
+        const [{ data: detail }, cfRes, csMaybe, { data: commercialDates }] = await Promise.all([
           api.get(`/deals/${id}`),
           api.get(`/deals/${id}/custom-fields`).catch(() => ({ data: [] })),
           (
@@ -465,6 +466,7 @@ export default function QuoteGenerator(){
               ? api.get(`/deals/${id}/cost-sheet/versions/${costSheetVersionParam}`).then(r => r.data)
               : api.get(`/deals/${id}/cost-sheet`).then(r => r.data)
           ).catch(() => null),
+          api.get(`/deals/${id}/commercial-dates`),
         ]);
         setDeal(detail.deal);
 
@@ -488,10 +490,7 @@ export default function QuoteGenerator(){
         setCliente(detail.deal?.org_name || '');
         setContacto(detail.deal?.contact_name || '');
         setRef(detail.deal?.reference || '');
-        setFecha(normalizeQuoteDate(
-          pick(merged, ['cf:fecha_presupuesto', 'cf:fecha', 'hdr:fecha'], 'Fecha del presupuesto')
-          || todayInParaguayIso()
-        ));
+        setFecha(commercialDates.quoted_on ? normalizeQuoteDate(commercialDates.quoted_on) : '');
 
         // ---- Incoterms
         setIncoterm(
@@ -749,8 +748,11 @@ export default function QuoteGenerator(){
   async function saveToCustomFields() {
     try {
       setSaving(true);
+      const { data: commercialDates } = await api.get(`/deals/${id}/commercial-dates`);
+      const quoteDate = commercialDates.quoted_on ? normalizeQuoteDate(commercialDates.quoted_on) : '';
+      setFecha(quoteDate);
       const entries = [
-        ['fecha_presupuesto', fecha],
+        ['fecha_presupuesto', quoteDate],
         ['tipo_operacion',   tipoOperacion],
         ['tipo_transporte',  tipoTransporte],
         ['tipo_envio',       tipoEnvio],
@@ -1213,7 +1215,7 @@ Quedamos atentos a sus comentarios.`;
               <input value={contacto} onChange={e=>setContacto(e.target.value)} className="w-full border rounded px-2 py-1" />
             </label>
             <label className="block">Fecha
-              <input type="date" value={fecha} onChange={e=>setFecha(e.target.value)} className="w-full border rounded px-2 py-1" />
+              <input type="date" value={fecha} readOnly className="w-full border rounded px-2 py-1 bg-slate-50" />
             </label>
             <label className="block">Referencia
               <input value={ref} onChange={e=>setRef(e.target.value)} className="w-full border rounded px-2 py-1" />

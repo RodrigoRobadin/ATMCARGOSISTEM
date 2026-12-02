@@ -1,6 +1,7 @@
 // client/src/components/visits/VisitForm.jsx
 import React, { useState } from "react";
 import { api } from "../../api";
+import { organizationIdentity } from "../../utils/organizationIdentity.js";
 
 export default function VisitForm({ orgs = [], contacts = [], onSuccess }) {
     const [form, setForm] = useState({
@@ -91,7 +92,7 @@ export default function VisitForm({ orgs = [], contacts = [], onSuccess }) {
                         <option value="">— Seleccionar —</option>
                         {orgs.map((o) => (
                             <option key={o.id} value={o.id}>
-                                {o.name}
+                                {organizationIdentity(o)}
                             </option>
                         ))}
                     </select>

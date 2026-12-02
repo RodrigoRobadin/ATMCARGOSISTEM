@@ -10,6 +10,7 @@ import { useAuth } from '../auth.jsx';
 import { RichTextContent, RichTextDialogField } from '../components/RichTextEditor.jsx';
 import QuoteEmailModal from '../components/QuoteEmailModal.jsx';
 import { htmlToPlainText, sanitizeRichTextHtml } from '../utils/richText';
+import { reconcileIndustrialItemField } from '../utils/industrialItemIdentity.js';
 
 import useParamOptions from '../hooks/useParamOptions';
 
@@ -197,11 +198,13 @@ function normalizeQuoteDate(raw) {
 }
 
 function displayQuoteDate(raw) {
+  if (!raw) return '';
   const date = parseLooseDate(raw);
   return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}/${date.getFullYear()}`;
 }
 
 function formatFormalDate(raw, city = 'Asuncion') {
+  if (!raw) return '';
   const date = parseLooseDate(raw);
   const day = date.getDate();
   const month = FORMAL_MONTHS[date.getMonth()] || '';
@@ -667,6 +670,11 @@ const tagsToText = (tags=[]) => tags.map(t => t.trim()).filter(Boolean).join('\n
 const tagsToTextareaValue = (tags = []) =>
   Array.isArray(tags) ? tags.map((t) => String(t ?? '')).join('\n') : String(tags ?? '');
 
+const editableTextSection = (value) => {
+  const text = String(value ?? '');
+  return text.trim() ? [text] : [];
+};
+
 
 
 function normalizeTemplateSection(val) {
@@ -775,7 +783,6 @@ function parseTemplateValue(raw) {
 
 }
 
-
 function formattedTemplateSection(formats, key, text, fallback) {
   const entry = formats?.[key];
   return entry?.html && entry.baseline === text
@@ -791,6 +798,7 @@ function templateHeadingStyle(formats, key) {
 function configuredTemplateHeadingStyle(formats, key) {
   return formats?.[key]?.headingSize ? templateHeadingStyle(formats, key) : undefined;
 }
+
 
 
 export default function QuoteGenerator(){
@@ -809,7 +817,7 @@ export default function QuoteGenerator(){
   const serviceCaseIdFromQuery = Number(searchParams.get('serviceCaseId') || searchParams.get('caseId') || '');
   const serviceCaseId = Number.isFinite(serviceCaseIdFromQuery) ? serviceCaseIdFromQuery : Number(serviceCaseIdParam || 0);
   const isServicePath = location.pathname.startsWith('/service/');
-  const isService = isServicePath || (Number.isFinite(serviceCaseId) && serviceCaseId > 0);
+  const isService = isServicePath || (Number.isFinite(serviceCaseIdFromQuery) && serviceCaseIdFromQuery > 0);
   const baseId = isService ? serviceCaseId : id;
   const revisionId = useMemo(() => {
     if (serviceQuoteAdditionId) return null;
@@ -847,7 +855,7 @@ export default function QuoteGenerator(){
 
   const [contacto, setContacto] = useState('');
 
-  const [fecha, setFecha] = useState(todayInParaguayIso);
+  const [fecha, setFecha] = useState(isService ? todayInParaguayIso() : '');
 
   const [ref, setRef] = useState('');
 
@@ -1173,7 +1181,7 @@ CORDIALES SALUDOS`,
 
       try {
 
-        const [{ data: detail }, cfRes, quoteRes] = await Promise.all([
+        const [{ data: detail }, cfRes, quoteRes, commercialDatesRes] = await Promise.all([
 
           api.get(isService ? `/service/cases/${baseId}` : `/deals/${baseId}`),
 
@@ -1187,6 +1195,8 @@ CORDIALES SALUDOS`,
               : `/deals/${baseId}/quote`,
             { params: revisionId ? { revision_id: revisionId } : {} }
           ).catch(() => ({ data: null })),
+
+          isService ? Promise.resolve(null) : api.get(`/deals/${baseId}/commercial-dates`),
 
         ]);
 
@@ -1258,10 +1268,9 @@ CORDIALES SALUDOS`,
           setContacto(detail.deal?.contact_name || '');
           setRef(detail.deal?.reference || '');
         }
-        setFecha(normalizeQuoteDate(
-          pick(merged, ['cf:fecha_presupuesto', 'cf:fecha', 'hdr:fecha'], 'Fecha del presupuesto')
-          || todayInParaguayIso()
-        ));
+        setFecha(isService
+          ? normalizeQuoteDate(pick(merged, ['cf:fecha_presupuesto', 'cf:fecha', 'hdr:fecha'], 'Fecha del presupuesto') || todayInParaguayIso())
+          : commercialDatesRes.data.quoted_on ? normalizeQuoteDate(commercialDatesRes.data.quoted_on) : '');
 
 
 
@@ -1273,8 +1282,8 @@ CORDIALES SALUDOS`,
 
         ));
 
-
         setTipoEntregaTexto(String(effectiveCfMap.tipo_entrega_texto || ''));
+
 
 
         // ---- Tipo de Operación / Transporte / Envío
@@ -1487,13 +1496,13 @@ CORDIALES SALUDOS`,
 
         // Prefill de "Que incluye" / "Que no incluye" como tags
 
-        setIncluyeTags(parseTags(
+        setIncluyeTags(editableTextSection(
 
           pick(merged, ['cf:que_incluye', 'cf:incluye', /que.*incluye|incluye/], 'Que incluye') || ''
 
         ));
 
-        setNoIncluyeTags(parseTags(
+        setNoIncluyeTags(editableTextSection(
 
           pick(merged, ['cf:que_no_incluye', 'cf:no_incluye', /no.*incluye|excluye|exclusiones/], 'Que no incluye') || ''
 
@@ -1512,37 +1521,37 @@ CORDIALES SALUDOS`,
           setRichConditionSections({});
         }
 
-        setResponsabilidadClienteTags(parseTags(
+        setResponsabilidadClienteTags(editableTextSection(
 
           pick(merged, ['cf:responsabilidad_cliente', /responsabilidad.*cliente/], 'Responsabilidad del cliente') || ''
 
         ));
 
-        setPlazosEntregaTags(parseTags(
+        setPlazosEntregaTags(editableTextSection(
 
           pick(merged, ['cf:plazos_entrega', /plazos?.*entrega/], 'Plazos de entrega') || ''
 
         ));
 
-        setCondicionPagoTags(parseTags(
+        setCondicionPagoTags(editableTextSection(
 
           pick(merged, ['cf:condicion_pago', /condicion.*pago/], 'Condicion de pago') || ''
 
         ));
 
-        setTipoInstalacionTags(parseTags(
+        setTipoInstalacionTags(editableTextSection(
 
           pick(merged, ['cf:tipo_instalacion', /tipo.*instalacion/], 'Tipo de instalacion') || ''
 
         ));
 
-        setGarantiaTags(parseTags(
+        setGarantiaTags(editableTextSection(
 
           pick(merged, ['cf:garantia', /garantia/], 'Garantia') || ''
 
         ));
 
-        setObservacionesProductoTags(parseTags(
+        setObservacionesProductoTags(editableTextSection(
 
           pick(merged, ['cf:observaciones_producto', /observaciones.*producto/], 'Observaciones de producto') || ''
 
@@ -1675,6 +1684,9 @@ CORDIALES SALUDOS`,
               const savedInclude =
                 saved && saved.include !== undefined ? saved.include !== false : undefined;
 
+              const equipmentName = reconcileIndustrialItemField(saved, it, 'equipment_name');
+              const sector = reconcileIndustrialItemField(saved, it, 'sector');
+
               return normalizeIndustrialItem({
                 ...(saved || {}),
                 ...it,
@@ -1710,6 +1722,10 @@ CORDIALES SALUDOS`,
                   it?.observations,
                   ""
                 ),
+                equipment_name: equipmentName.value,
+                quote_equipment_name: equipmentName.source,
+                sector: sector.value,
+                quote_sector: sector.source,
                 moneda: saved?.moneda || cur || it.moneda || "USD",
                 precio: unit,
                 impuesto: saved?.impuesto || it.impuesto || "EXENTA",
@@ -1911,6 +1927,7 @@ CORDIALES SALUDOS`,
   async function saveToCustomFields() {
     try {
       setSaving(true);
+      let savedEntries = customFieldEntries;
 
       if (serviceQuoteAdditionId) {
         const { data: latestAddition } = await api.get(`/service/additional-quotes/${serviceQuoteAdditionId}`);
@@ -1923,7 +1940,13 @@ CORDIALES SALUDOS`,
         });
         setCf(documentSnapshot);
       } else {
-        await Promise.all(customFieldEntries.map(async ([key, value]) => {
+        if (!isService) {
+          const { data: commercialDates } = await api.get(`/deals/${baseId}/commercial-dates`);
+          const quoteDate = commercialDates.quoted_on ? normalizeQuoteDate(commercialDates.quoted_on) : '';
+          savedEntries = customFieldEntries.map(([key, value]) => [key, key === 'fecha_presupuesto' ? quoteDate : value]);
+          setFecha(quoteDate);
+        }
+        await Promise.all(savedEntries.map(async ([key, value]) => {
           const def = CF_SCHEMA[key] || { label: key, type: 'text' };
           await api.post(isService ? `/service/cases/${baseId}/custom-fields` : `/deals/${baseId}/custom-fields`, {
             key,
@@ -1941,8 +1964,20 @@ CORDIALES SALUDOS`,
             ? `${quotePath}/revisions/${revisionId}`
             : quotePath;
           await api.put(revisionPath, {
-            document_snapshot: documentSnapshot,
+            document_snapshot: Object.fromEntries(savedEntries),
           });
+          if (!isService) {
+            const { data: commercialDates } = await api.get(`/deals/${baseId}/commercial-dates`);
+            const quoteDate = commercialDates.quoted_on ? normalizeQuoteDate(commercialDates.quoted_on) : '';
+            if (quoteDate !== savedEntries.find(([key]) => key === 'fecha_presupuesto')?.[1]) {
+              savedEntries = savedEntries.map(([key, value]) => [key, key === 'fecha_presupuesto' ? quoteDate : value]);
+              await api.post(`/deals/${baseId}/custom-fields`, {
+                key: 'fecha_presupuesto', label: CF_SCHEMA.fecha_presupuesto.label, type: 'text', value: quoteDate || null,
+              });
+              await api.put(revisionPath, { document_snapshot: Object.fromEntries(savedEntries) });
+              setFecha(quoteDate);
+            }
+          }
         }
 
         const { data: cfs } = await api
@@ -1953,7 +1988,7 @@ CORDIALES SALUDOS`,
         setCf(map);
       }
 
-      setLastSavedSignature(currentSaveSignature);
+      setLastSavedSignature(JSON.stringify(savedEntries));
       setSignatureKeyReady(signatureKey);
       alert(serviceQuoteAdditionId ? 'Presupuesto adicional guardado.' : 'Datos guardados en la operacion.');
     } catch (e) {
@@ -2089,6 +2124,7 @@ CORDIALES SALUDOS`,
 
 
   function buildFormalSubject() {
+    if (!isService) return `REF. N° ${ref || deal?.reference || ''}`;
     const summary = displayItems
       .slice(0, 3)
       .map((item) => {
@@ -2182,7 +2218,7 @@ CORDIALES SALUDOS`,
   const formalSubject = buildFormalSubject();
   const formalDeliveryAddress = [ciudadDestino, paisDestino].filter(Boolean).join(', ');
   const formalComment = tagsToText(observacionesProductoTags);
-  const formalDeliveryType = tipoEntregaTexto.trim() || normalizeIndustrialDeliveryType(incoterm);
+  const formalDeliveryType = !isService ? tipoEntregaTexto.trim() : (tipoEntregaTexto.trim() || normalizeIndustrialDeliveryType(incoterm));
   const formalFooterWeb = quoteBranding.footerWeb || 'www.atmcargo.com.py';
   const formalFooterAddress = quoteBranding.footerAddress || '';
   const formalFooterPhone = quoteBranding.footerPhone || '';
@@ -2439,7 +2475,7 @@ Quedamos atentos a sus comentarios.`;
 
         .formal-conditions-row{
           display: grid;
-          grid-template-columns: 34mm 1fr;
+          grid-template-columns: 40mm minmax(0, 1fr);
           gap: 2mm;
           min-height: 5mm;
         }
@@ -2447,6 +2483,7 @@ Quedamos atentos a sus comentarios.`;
         .formal-conditions-label{
           font-weight: 700;
           text-transform: uppercase;
+          white-space: nowrap;
         }
 
         .formal-section-title{
@@ -2872,12 +2909,12 @@ Quedamos atentos a sus comentarios.`;
           >
             {saving ? 'Guardando...' : serviceQuoteAdditionId ? 'Guardar presupuesto adicional' : 'Guardar en Operacion'}
           </button>
-          <button onClick={downloadPdf} className="px-3 py-2 rounded bg-black text-white">
+          {isService && <button onClick={downloadPdf} className="px-3 py-2 rounded bg-black text-white">
             Descargar PDF
-          </button>
-          <button onClick={() => exportFormalPdf('open')} className="px-3 py-2 rounded bg-slate-800 text-white">
+          </button>}
+          {isService && <button onClick={() => exportFormalPdf('open')} className="px-3 py-2 rounded bg-slate-800 text-white">
             Ver PDF formal
-          </button>
+          </button>}
           <button onClick={() => exportFormalPdf('download')} className="px-3 py-2 rounded border border-slate-300 bg-white text-slate-800">
             Descargar PDF formal
           </button>
@@ -2959,7 +2996,7 @@ Quedamos atentos a sus comentarios.`;
 
             <label className="block">Fecha
 
-              <input type="date" value={fecha} onChange={e=>setFecha(e.target.value)} className="w-full border rounded px-2 py-1" />
+              <input type="date" value={fecha} readOnly={!isService} onChange={isService ? e=>setFecha(e.target.value) : undefined} className={`w-full border rounded px-2 py-1 ${isService ? '' : 'bg-slate-50'}`} />
 
             </label>
 
@@ -2983,7 +3020,7 @@ Quedamos atentos a sus comentarios.`;
 
         {/* Operación */}
 
-        <div className="bg-white rounded-xl border p-3 space-y-2">
+        {isService && <div className="bg-white rounded-xl border p-3 space-y-2">
 
           <div className="text-sm font-semibold">Operación</div>
 
@@ -3049,13 +3086,13 @@ Quedamos atentos a sus comentarios.`;
 
           </div>
 
-        </div>
+        </div>}
 
 
 
         {/* Medidas */}
 
-        <div className="bg-white rounded-xl border p-3 space-y-2">
+        {isService && <div className="bg-white rounded-xl border p-3 space-y-2">
 
           <div className="text-sm font-semibold">Medidas y mercancía</div>
 
@@ -3081,13 +3118,13 @@ Quedamos atentos a sus comentarios.`;
 
           </div>
 
-        </div>
+        </div>}
 
 
 
         {/* Seguro */}
 
-        <div className="bg-white rounded-xl border p-3 space-y-2">
+        {isService && <div className="bg-white rounded-xl border p-3 space-y-2">
 
           <div className="text-sm font-semibold">Seguro</div>
 
@@ -3113,7 +3150,7 @@ Quedamos atentos a sus comentarios.`;
 
           </div>
 
-        </div>
+        </div>}
 
 
 
@@ -3283,33 +3320,29 @@ Quedamos atentos a sus comentarios.`;
 
 
 
-          <TagMultiInput
+          <EditableConditionField
 
             label="Qué incluye"
 
-            tags={incluyeTags}
+            value={tagsToTextareaValue(incluyeTags)}
 
-            setTags={setIncluyeTags}
+            onChange={(text) => setIncluyeTags(text ? [text] : [])}
 
             options={termOpts.quote_incluye || []}
-
-            placeholder="Escribí y presioná Enter…"
 
           />
 
 
 
-          <TagMultiInput
+          <EditableConditionField
 
             label="Qué no incluye"
 
-            tags={noIncluyeTags}
+            value={tagsToTextareaValue(noIncluyeTags)}
 
-            setTags={setNoIncluyeTags}
+            onChange={(text) => setNoIncluyeTags(text ? [text] : [])}
 
             options={termOpts.quote_no_incluye || []}
-
-            placeholder="Escribí y presioná Enter…"
 
           />
 
@@ -3323,94 +3356,67 @@ Quedamos atentos a sus comentarios.`;
 
 
 
-          <TagMultiInput
+          <EditableConditionField
 
             label="Responsabilidad del cliente"
 
-            tags={responsabilidadClienteTags}
+            value={tagsToTextareaValue(responsabilidadClienteTags)}
 
-            setTags={setResponsabilidadClienteTags}
-
-            placeholder="Escribi y presiona Enter..."
+            onChange={(text) => setResponsabilidadClienteTags(text ? [text] : [])}
 
           />
 
 
 
-          <TagMultiInput
+          <EditableConditionField
 
             label="Plazos de entrega"
 
-            tags={plazosEntregaTags}
+            value={tagsToTextareaValue(plazosEntregaTags)}
 
-            setTags={setPlazosEntregaTags}
-
-            placeholder="Escribi y presiona Enter..."
+            onChange={(text) => setPlazosEntregaTags(text ? [text] : [])}
 
           />
 
 
 
-          <label className="text-sm block">
-            Condición de pago
-            <textarea
-              className="w-full mt-1 border rounded px-2 py-1"
-              rows={3}
-              placeholder="Ej: 60% anticipo / 30% entrega / 10% puesta en marcha"
-              value={tagsToTextareaValue(condicionPagoTags)}
-              onChange={(e)=>setCondicionPagoTags([e.target.value])}
-            />
-          </label>
+          <EditableConditionField
+            label="Condición de pago"
+            value={tagsToTextareaValue(condicionPagoTags)}
+            onChange={(text) => setCondicionPagoTags(text ? [text] : [])}
+          />
 
 
 
-          <label className="text-sm block">
-            Tipo de entrega en el presupuesto
-            <textarea
-              className="w-full mt-1 border rounded px-2 py-1"
-              rows={3}
-              placeholder={normalizeIndustrialDeliveryType(incoterm)}
-              value={tipoEntregaTexto}
-              onChange={(e) => setTipoEntregaTexto(e.target.value)}
-            />
-            <span className="text-xs text-slate-500">Si queda vacio, se usa el tipo de entrega de la cabecera.</span>
-          </label>
+          <EditableConditionField
+            label="Tipo de entrega en el presupuesto"
+            value={tipoEntregaTexto}
+            onChange={setTipoEntregaTexto}
+          />
 
-          <label className="text-sm block">
-            Tipo de instalación
-            <textarea
-              className="w-full mt-1 border rounded px-2 py-1"
-              rows={3}
-              placeholder="Describe el tipo de instalación..."
-              value={tagsToTextareaValue(tipoInstalacionTags)}
-              onChange={(e)=>setTipoInstalacionTags([e.target.value])}
-            />
-          </label>
+          <EditableConditionField
+            label="Tipo de instalación"
+            value={tagsToTextareaValue(tipoInstalacionTags)}
+            onChange={(text) => setTipoInstalacionTags(text ? [text] : [])}
+          />
 
 
 
-          <label className="text-sm block">
-            Garantía
-            <textarea
-              className="w-full mt-1 border rounded px-2 py-1"
-              rows={3}
-              placeholder="Condiciones de garantía..."
-              value={tagsToTextareaValue(garantiaTags)}
-              onChange={(e)=>setGarantiaTags([e.target.value])}
-            />
-          </label>
+          <EditableConditionField
+            label="Garantía"
+            value={tagsToTextareaValue(garantiaTags)}
+            onChange={(text) => setGarantiaTags(text ? [text] : [])}
+          />
 
 
 
-          <TagMultiInput
+          <EditableConditionField
 
             label="Observaciones de producto"
 
-            tags={observacionesProductoTags}
+            value={tagsToTextareaValue(observacionesProductoTags)}
 
-            setTags={setObservacionesProductoTags}
-
-            placeholder="Escribí y presioná Enter..."
+            onChange={(text) => setObservacionesProductoTags(text ? [text] : [])}
 
           />
 
@@ -3622,6 +3628,8 @@ Quedamos atentos a sus comentarios.`;
                     <td className="px-2 py-1">{it.servicio}</td>
 
                     <td className="px-2 py-1">
+                      {it.equipment_name && <div><strong>Nombre:</strong> {it.equipment_name}</div>}
+                      {it.sector && <div><strong>Sector:</strong> {it.sector}</div>}
                       <RichTextContent html={it.observacion_html || it.observacion} />
                     </td>
 
@@ -4076,6 +4084,10 @@ function ItemsTable({
 
         observacion_html: '',
 
+        equipment_name: '',
+
+        sector: '',
+
         moneda: currencyCode,
 
         precio: '',
@@ -4149,7 +4161,16 @@ function ItemsTable({
                   dialogTitle={`Descripción del item ${idx + 1}`}
                   minHeightClass="min-h-[220px]"
                   widthClass="w-[220px] max-w-[220px]"
-                  onChange={({ html, text }) => updateItem(idx, { observacion_html: html, observacion: text })}
+                  extraFields={[
+                    { key: 'equipment_name', label: 'Nombre', value: it.equipment_name || '' },
+                    { key: 'sector', label: 'Sector', value: it.sector || '' },
+                  ]}
+                  onChange={({ html, text, fields }) => updateItem(idx, {
+                    observacion_html: html,
+                    observacion: text,
+                    equipment_name: fields.equipment_name.trim(),
+                    sector: fields.sector.trim(),
+                  })}
                 />
               </td>
 
@@ -4240,156 +4261,31 @@ function ParamWithInput({ label, value, onChange, options = [] }) {
 
 
 
-/** Input de TAGS (chips) con select de parámetros + entrada libre */
-
-function TagMultiInput({ label, tags, setTags, options = [], placeholder = '' }) {
-
-  const [input, setInput] = useState('');
-
-
-
-  const add = (val) => {
-
-    const v = String(val || '').trim();
-
-    if (!v) return;
-
-    if (tags.some(t => t.toLowerCase() === v.toLowerCase())) return; // evita duplicados
-
-    setTags([...tags, v]);
-
-  };
-
-  const addMany = (vals=[]) => vals.forEach(add);
-
-  const remove = (idx) => setTags(tags.filter((_,i)=>i!==idx));
-
-
-
-  const commitInput = () => {
-
-    if (!input.trim()) return;
-
-    addMany(parseTags(input));
-
-    setInput('');
-
-  };
-
-
-
-  const onKeyDown = (e) => {
-
-    if (e.key === 'Enter' || e.key === ',' || e.key === ';' || e.key === 'Tab') {
-
-      e.preventDefault();
-
-      commitInput();
-
-    } else if (e.key === 'Backspace' && !input && tags.length) {
-
-      // backspace sobre input vacío borra el último tag
-
-      remove(tags.length - 1);
-
-    }
-
-  };
-
-
-
-  const onBlur = () => commitInput();
-
-
-
+function EditableConditionField({ label, value, onChange, options = [], placeholder = '' }) {
   return (
-
-    <div className="text-sm">
-
-      <div className="mb-1 font-medium">{label}</div>
-
-      <div className="flex gap-2 mb-2">
-
+    <label className="block text-sm">
+      <span className="font-medium">{label}</span>
+      {options.length > 0 && (
         <select
-
-          className="border rounded px-2 py-1"
-
-          onChange={(e)=>{ if(e.target.value){ add(e.target.value); e.target.value=''; } }}
-
-          defaultValue=""
-
+          className="mt-1 w-full rounded border px-2 py-1"
+          value=""
+          onChange={(event) => {
+            if (event.target.value) onChange([value.trimEnd(), event.target.value].filter(Boolean).join('\n'));
+          }}
         >
-
-          <option value="">— Elegir de parámetros —</option>
-
-          {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-
+          <option value="">Seleccionar de parámetros</option>
+          {options.map((option) => <option key={option} value={option}>{option}</option>)}
         </select>
-
-        <span className="text-xs text-slate-500 self-center">o escribir como tags</span>
-
-      </div>
-
-
-
-      {/* Contenedor tipo "chips" */}
-
-      <div
-
-        className="min-h-[42px] border rounded px-2 py-2 flex flex-wrap gap-2 focus-within:ring-2 focus-within:ring-black/10"
-
-      >
-
-        {tags.map((t, i) => (
-
-          <span key={`${t}-${i}`} className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1">
-
-            {t}
-
-            <button
-
-              type="button"
-
-              className="text-slate-500 hover:text-slate-700"
-
-              onClick={()=>remove(i)}
-
-              aria-label="Eliminar"
-
-            >×</button>
-
-          </span>
-
-        ))}
-
-        <input
-
-          className="flex-1 min-w-[160px] outline-none"
-
-          placeholder={placeholder}
-
-          value={input}
-
-          onChange={(e)=>setInput(e.target.value)}
-
-          onKeyDown={onKeyDown}
-
-          onBlur={onBlur}
-
-        />
-
-      </div>
-
-      <p className="text-xs text-slate-500 mt-1">
-
-        Tips: presioná <b>Enter</b>, <b>,</b> o <b>;</b> para crear un tag. También podés pegar una lista y se separa automáticamente.
-
-      </p>
-
-    </div>
-
+      )}
+      <textarea
+        className="mt-1 w-full rounded border px-2 py-1"
+        rows={4}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
   );
-
 }
 
 
@@ -4625,23 +4521,23 @@ function FormalQuoteDocument({
         <div className="formal-conditions">
           <div className="formal-conditions-grid">
             <div className="formal-conditions-row">
-              <div className="formal-conditions-label" style={configuredTemplateHeadingStyle(richConditionSections, 'terminos_condiciones')}>Condicion de venta:</div>
+              <div className="formal-conditions-label">Condicion de venta:</div>
               <div>{saleCondition}</div>
             </div>
             <div className="formal-conditions-row">
-              <div className="formal-conditions-label" style={configuredTemplateHeadingStyle(richConditionSections, 'terminos_condiciones')}>Plazo de credito:</div>
+              <div className="formal-conditions-label">Plazo de credito:</div>
               <div>{creditTerm}</div>
             </div>
             <div className="formal-conditions-row">
-              <div className="formal-conditions-label" style={configuredTemplateHeadingStyle(richConditionSections, 'terminos_condiciones')}>Forma de pago:</div>
+              <div className="formal-conditions-label">Forma de pago:</div>
               <div>{paymentMethod}</div>
             </div>
             <div className="formal-conditions-row">
-              <div className="formal-conditions-label" style={configuredTemplateHeadingStyle(richConditionSections, 'terminos_condiciones')}>Validez de la oferta:</div>
+              <div className="formal-conditions-label">Validez de la oferta:</div>
               <div>{offerValidity}</div>
             </div>
             <div className="formal-conditions-row" style={{ gridColumn: '1 / span 2' }}>
-              <div className="formal-conditions-label" style={configuredTemplateHeadingStyle(richConditionSections, 'observaciones_producto')}>Comentario:</div>
+              <div className="formal-conditions-label">Comentario:</div>
               <div>{formattedTemplateSection(richConditionSections, 'observaciones_producto', comment, comment)}</div>
             </div>
           </div>
@@ -4673,6 +4569,8 @@ function FormalQuoteDocument({
                   <td className="formal-center">{qty}</td>
                   <td className="formal-center">UNIDAD</td>
                   <td className="small">
+                    {it?.equipment_name && <div><strong>Nombre:</strong> {it.equipment_name}</div>}
+                    {it?.sector && <div><strong>Sector:</strong> {it.sector}</div>}
                     <RichTextContent html={it?.observacion_html || it?.observacion} />
                   </td>
                   <td className="formal-center">{it?.moneda || currencyCode}</td>

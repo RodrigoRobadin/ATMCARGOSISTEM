@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeDoorPrefix, nextDoorNumber, formatDoorCode } from '../src/services/serviceDoorCodes.js';
+import { normalizeDoorPrefix, branchDoorPrefix, nextDoorNumber, formatDoorCode } from '../src/services/serviceDoorCodes.js';
+
+test('new equipment prefixes follow commercial name and branch location', () => {
+  assert.equal(branchDoorPrefix('Fortis', 'Fortis Coronel Oviedo'), 'FCO');
+  assert.equal(branchDoorPrefix('Fortis', 'Fortis Capiatá'), 'FCAP');
+  assert.equal(branchDoorPrefix('Fortis', 'Casa matriz'), 'FCM');
+  assert.equal(branchDoorPrefix('Fortis', 'Fortis Ciudad del Este'), 'FCDE');
+  assert.equal(formatDoorCode('FCAP', 1), 'FCAP001');
+  assert.equal(nextDoorNumber([{ ref_int: 'FCAP001' }, { ref_int: 'FCO004' }], 'FCAP'), 2);
+  assert.equal(branchDoorPrefix('Fortis', 'Fortis'), '');
+});
 
 test('door codes use the first three letters without accents or punctuation', () => {
   assert.equal(normalizeDoorPrefix('Paresa'), 'PAR');

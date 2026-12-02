@@ -1,5 +1,6 @@
 // client/src/components/NewIndustrialOperationModal.jsx
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { organizationIdentity } from "../utils/organizationIdentity";
 import { api } from "../api";
 import { useAuth } from "../auth.jsx";
 
@@ -234,11 +235,7 @@ function normalizeOrgs(data) {
       const name = o.name || o.org_name || o.title || null;
       if (!id || !name) return null;
       const ruc = o.tax_id || o.ruc || o.document || o.doc || o.code || "";
-      const extra =
-        ruc
-          ? ` (${o.tax_id || o.ruc || o.document || o.doc || o.code})`
-          : "";
-      return { id, name: String(name), ruc: String(ruc || ""), display: `${name}${extra}` };
+      return { id, name: String(name), ruc: String(ruc || ""), display: organizationIdentity({ ...o, name, ruc }) };
     })
     .filter(Boolean);
 }
@@ -888,6 +885,7 @@ export default function NewIndustrialOperationModal({
                     spellCheck={false}
                     required
                   />
+                  {selectedOrg && <div className="mt-1 text-xs text-slate-600">{organizationIdentity(selectedOrg)}</div>}
                   {orgOpen && (
                     <div className="absolute z-20 mt-1 w-full bg-white border rounded-lg shadow-lg max-h-64 overflow-auto">
                       {orgLoading && (

@@ -15,6 +15,17 @@ import { invoiceKind, invoicePdfTitle, receiptPdfTitle, sameInvoiceKind } from '
 
 const router = Router();
 let receiptApplicationAmountsPromise;
+let invoiceBranchColumnPromise;
+
+function ensureInvoiceBranchColumn() {
+  if (!invoiceBranchColumnPromise) {
+    invoiceBranchColumnPromise = (async () => {
+      const [columns] = await pool.query("SHOW COLUMNS FROM invoices LIKE 'org_branch_id'");
+      if (!columns.length) await pool.query('ALTER TABLE invoices ADD COLUMN org_branch_id INT NULL, ADD INDEX idx_invoices_org_branch (organization_id, org_branch_id)');
+    })().catch((error) => { invoiceBranchColumnPromise = null; throw error; });
+  }
+  return invoiceBranchColumnPromise;
+}
 
 // Ensures (best-effort) for credit tables/columns on startup
 ensureCreditNoteTables().catch((err) => console.error('init credit tables', err?.message));
@@ -597,13 +608,13 @@ async function fetchDealBranchInfo(dealId, conn) {
       `
       SELECT d.org_branch_id, ob.name, ob.address, ob.city, ob.country
         FROM deals d
-        LEFT JOIN org_branches ob ON ob.id = d.org_branch_id
+        LEFT JOIN org_branches ob ON ob.id = d.org_branch_id AND ob.org_id = d.org_id
        WHERE d.id = ?
        LIMIT 1
       `,
       [dealId]
     );
-    if (!row?.org_branch_id) return null;
+    if (!row?.org_branch_id || !row?.name) return null;
     return row;
   } catch {
     return null;
@@ -616,13 +627,13 @@ async function fetchServiceCaseBranchInfo(serviceCaseId, conn) {
       `
       SELECT sc.org_branch_id, ob.name, ob.address, ob.city, ob.country
         FROM service_cases sc
-        LEFT JOIN org_branches ob ON ob.id = sc.org_branch_id
+        LEFT JOIN org_branches ob ON ob.id = sc.org_branch_id AND ob.org_id = sc.org_id
        WHERE sc.id = ?
        LIMIT 1
       `,
       [serviceCaseId]
     );
-    if (!row?.org_branch_id) return null;
+    if (!row?.org_branch_id || !row?.name) return null;
     return row;
   } catch {
     return null;
@@ -2372,11 +2383,11 @@ function filterCustomerStatementDocument(row, filters = {}) {
   const clientQuery = String(filters.client_q || '').trim().toLowerCase();
   if (currency && currency !== 'TODAS' && normalizeStatementCurrency(row.currency_code) !== currency) return false;
   if (clientQuery) {
-    const haystack = [row.customer_name, row.organization_name, row.customer_doc, row.organization_ruc].filter(Boolean).join(' ').toLowerCase();
+    const haystack = [row.customer_name, row.organization_name, row.customer_doc, row.organization_ruc, row.branch_name].filter(Boolean).join(' ').toLowerCase();
     if (!haystack.includes(clientQuery)) return false;
   }
   if (query) {
-    const haystack = [row.invoice_number, row.operation_reference, row.customer_name, row.organization_name, row.customer_doc, row.organization_ruc, row.description, row.status].filter(Boolean).join(' ').toLowerCase();
+    const haystack = [row.invoice_number, row.operation_reference, row.customer_name, row.organization_name, row.customer_doc, row.organization_ruc, row.branch_name, row.branch_expedition_point, row.description, row.status].filter(Boolean).join(' ').toLowerCase();
     if (!haystack.includes(query)) return false;
   }
   if (status === 'todos') return true;
@@ -2394,6 +2405,7 @@ function filterCustomerStatementDocument(row, filters = {}) {
 }
 
 async function fetchCustomerStatementInvoices(query = {}) {
+  await ensureInvoiceBranchColumn();
   await ensureReceiptTables();
   await ensureInvoiceCreditColumns();
   await ensureCreditNoteTables();
@@ -2402,7 +2414,8 @@ async function fetchCustomerStatementInvoices(query = {}) {
     let sql = `
       SELECT i.id, i.invoice_number, i.issue_date, i.due_date, i.created_at, i.status,
              ${factpyMode() ? 'i.fiscal_mode,' : "'legacy' AS fiscal_mode,"}
-             i.payment_condition, i.organization_id, i.customer_doc, i.customer_doc_type,
+             i.payment_condition, i.organization_id, i.org_branch_id, ob.name AS branch_name,
+             ob.expedition_point AS branch_expedition_point, i.customer_doc, i.customer_doc_type,
              i.customer_email, i.customer_address, NULL AS customer_name, i.deal_id, i.service_case_id,
              i.container_billing_cycle_id, i.total_amount, i.subtotal, i.tax_amount,
              i.paid_amount AS paid_amount_db, i.credited_total AS credited_total_db,
@@ -2417,6 +2430,7 @@ async function fetchCustomerStatementInvoices(query = {}) {
              COALESCE(cn.credited_total, 0) AS credit_notes_total
         FROM invoices i
         LEFT JOIN organizations o ON o.id = i.organization_id
+        LEFT JOIN org_branches ob ON ob.id = i.org_branch_id AND ob.org_id = i.organization_id
         LEFT JOIN deals d ON d.id = i.deal_id
         ${withService ? 'LEFT JOIN service_cases sc ON sc.id = i.service_case_id' : ''}
         LEFT JOIN (
@@ -2446,6 +2460,8 @@ async function fetchCustomerStatementInvoices(query = {}) {
     if (query.due_from) { sql += ' AND i.due_date >= ?'; params.push(query.due_from); }
     if (query.due_to) { sql += ' AND i.due_date <= ?'; params.push(query.due_to); }
     if (query.organization_id) { sql += ' AND i.organization_id = ?'; params.push(query.organization_id); }
+    if (query.org_branch_id === 'unassigned') { sql += ' AND i.org_branch_id IS NULL'; }
+    else if (query.org_branch_id) { sql += ' AND i.org_branch_id = ?'; params.push(query.org_branch_id); }
     sql += ' ORDER BY COALESCE(o.name, i.organization_id, i.id), i.issue_date ASC, i.id ASC';
     return sql;
   };
@@ -2521,19 +2537,19 @@ router.get('/customer-statement', requireAuth, async (req, res) => {
 
     for (const doc of documents) {
       if (doc.normalized_status !== 'anulado') {
-        movementRows.push({ id: `invoice:${doc.id}`, source_type: 'invoice', source_id: doc.id, invoice_id: doc.id, date: doc.issue_date || doc.created_at, document_number: doc.invoice_number, reference: doc.operation_reference || '', description: doc.description || 'Factura', customer_key: doc.customer_key, customer_name: doc.customer_name, customer_ruc: doc.customer_ruc, currency_code: doc.currency_code, debit: doc.total_amount, credit: 0 });
+        movementRows.push({ id: `invoice:${doc.id}`, source_type: 'invoice', source_id: doc.id, invoice_id: doc.id, date: doc.issue_date || doc.created_at, document_number: doc.invoice_number, reference: doc.operation_reference || '', description: doc.description || 'Factura', customer_key: doc.customer_key, customer_name: doc.customer_name, customer_ruc: doc.customer_ruc, branch_name: doc.branch_name, currency_code: doc.currency_code, debit: doc.total_amount, credit: 0 });
       }
     }
     for (const note of creditNotes) {
       const doc = docById.get(Number(note.invoice_id));
       if (!doc) continue;
-      movementRows.push({ id: `credit-note:${note.id}`, source_type: 'credit_note', source_id: note.id, invoice_id: note.invoice_id, date: note.issue_date, document_number: note.credit_note_number, reference: doc.invoice_number, description: note.reason || 'Nota de credito', customer_key: doc.customer_key, customer_name: doc.customer_name, customer_ruc: doc.customer_ruc, currency_code: doc.currency_code, debit: 0, credit: Number(note.total_amount || 0) });
+      movementRows.push({ id: `credit-note:${note.id}`, source_type: 'credit_note', source_id: note.id, invoice_id: note.invoice_id, date: note.issue_date, document_number: note.credit_note_number, reference: doc.invoice_number, description: note.reason || 'Nota de credito', customer_key: doc.customer_key, customer_name: doc.customer_name, customer_ruc: doc.customer_ruc, branch_name: doc.branch_name, currency_code: doc.currency_code, debit: 0, credit: Number(note.total_amount || 0) });
     }
     const receiptMovements = new Map();
     for (const receipt of receipts) {
       const doc = docById.get(Number(receipt.invoice_id));
       if (!doc) continue;
-      const key = `${receipt.id}:${doc.customer_key}:${doc.currency_code}`;
+      const key = `${receipt.id}:${doc.customer_key}:${doc.currency_code}:${doc.org_branch_id || 'unassigned'}`;
       const existing = receiptMovements.get(key);
       if (existing) {
         existing.credit = Number((existing.credit + Number(receipt.amount || 0)).toFixed(2));
@@ -2543,6 +2559,7 @@ router.get('/customer-statement', requireAuth, async (req, res) => {
           invoice_id: receipt.invoice_id, date: receipt.issue_date, document_number: receipt.receipt_number,
           reference: doc.invoice_number, description: receipt.payment_method || 'Recibo',
           customer_key: doc.customer_key, customer_name: doc.customer_name, customer_ruc: doc.customer_ruc,
+          branch_name: doc.branch_name,
           currency_code: normalizeStatementCurrency(receipt.currency_code || doc.currency_code),
           debit: 0, credit: Number(receipt.amount || 0) });
       }
@@ -2687,15 +2704,16 @@ router.get('/customer-statement/pdf', requireAuth, async (req, res) => {
 
     let y = 104;
     if (isSingleClient) {
-      doc.roundedRect(36, y, 540, 86, 6).fillAndStroke('#f8fafc', '#dbe4ee');
+      doc.roundedRect(36, y, 540, req.query.org_branch_id ? 100 : 86, 6).fillAndStroke('#f8fafc', '#dbe4ee');
       doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(10).text('Datos del cliente', 50, y + 12, { width: 180 });
       doc.font('Helvetica').fontSize(8).fillColor('#334155');
       doc.text(`Cliente: ${primaryClient.customer_name || '-'}`, 50, y + 30, { width: 245 });
       doc.text(`RUC: ${primaryClient.customer_ruc || primaryClient.organization_ruc || '-'}`, 50, y + 44, { width: 245 });
+      if (req.query.org_branch_id) doc.text(`Sucursal: ${primaryClient.branch_name || 'Sin sucursal asignada'}${primaryClient.branch_expedition_point ? ` · Punto ${primaryClient.branch_expedition_point}` : ''}`, 50, y + 58, { width: 245 });
       doc.text(`Email: ${primaryClient.customer_email || primaryClient.organization_email || '-'}`, 315, y + 30, { width: 230 });
       doc.text(`Telefono: ${primaryClient.organization_phone || '-'}`, 315, y + 44, { width: 230 });
-      doc.text('Este estado de cuenta resume facturas, recibos y notas de credito registrados a la fecha de emision.', 50, y + 64, { width: 495 });
-      y += 104;
+      doc.text('Este estado de cuenta resume facturas, recibos y notas de credito registrados a la fecha de emision.', 50, y + (req.query.org_branch_id ? 80 : 64), { width: 495 });
+      y += req.query.org_branch_id ? 118 : 104;
     }
 
     doc.font('Helvetica-Bold').fontSize(9).fillColor('#334155').text('Resumen financiero', 36, y);
@@ -2981,6 +2999,7 @@ router.post('/', requireAuth, async (req, res) => {
   const conn = await pool.getConnection();
   try {
     await ensureInvoiceExtraColumns();
+    await ensureInvoiceBranchColumn();
     await ensureInvoiceCreditColumns();
     await ensureInvoiceMoneyColumns();
 
@@ -3436,7 +3455,7 @@ router.post('/', requireAuth, async (req, res) => {
     const fiscalPlaceholders = electronic ? '?, ?, ?, ' : '';
     const [result] = await conn.query(
   `INSERT INTO invoices (
-    ${fiscalColumns}deal_id, service_case_id, service_quote_addition_id, container_billing_cycle_id, container_contract_id, organization_id, invoice_number, issue_date, due_date, payment_terms, notes,
+    ${fiscalColumns}deal_id, service_case_id, service_quote_addition_id, container_billing_cycle_id, container_contract_id, organization_id, org_branch_id, invoice_number, issue_date, due_date, payment_terms, notes,
     payment_condition, timbrado_number, timbrado_start_date, timbrado_expires_at,
     point_of_issue, establishment, customer_doc_type, customer_doc, customer_email, customer_address,
     currency_code, exchange_rate, sales_rep, purchase_order_ref,
@@ -3445,7 +3464,7 @@ router.post('/', requireAuth, async (req, res) => {
     credited_total, net_total_amount, net_balance,
     status, created_by, cost_sheet_version_number, quote_revision_id
   ) VALUES (
-    ${fiscalPlaceholders}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+    ${fiscalPlaceholders}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
@@ -3460,6 +3479,7 @@ router.post('/', requireAuth, async (req, res) => {
     container_billing_cycle_id ? Number(container_billing_cycle_id) : null,
     containerBilling?.contract_id || null,
     deal ? deal.organization_id : serviceCase?.organization_id,
+    branchInfo?.org_branch_id || null,
     invoice_number,
     issueDate,
     dueDate,

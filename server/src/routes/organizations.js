@@ -5,6 +5,7 @@ import db from '../services/db.js';
 import { requireAuth, requireRole } from '../middlewares/auth.js';
 import { logAudit, auditedRowMutation, auditSnapshot, recordAuditChange } from '../services/audit.js';
 import { ensureRoutePlanningSchema, normalizeCityName } from '../services/routePlanning.js';
+import { createProspectWithActivity, ensureProspectSchema } from '../services/prospects.js';
 
 const router = Router();
 async function resolveCitySelection(cityId, cityName, required = false) {
@@ -123,6 +124,15 @@ const toUpperText = (v) =>
     for (const ddl of ['ADD COLUMN latitude DECIMAL(10,7) NULL','ADD COLUMN longitude DECIMAL(10,7) NULL','ADD COLUMN maps_url VARCHAR(500) NULL']) {
       try { await db.query(`ALTER TABLE org_branches ${ddl}`); } catch (_) {}
     }
+    try { await db.query('ALTER TABLE org_branches ADD COLUMN expedition_point VARCHAR(3) NULL'); } catch (_) {}
+    try { await db.query('ALTER TABLE org_branches ADD UNIQUE KEY uq_org_branch_expedition (org_id, expedition_point)'); } catch (_) {}
+    await db.query(`CREATE TABLE IF NOT EXISTS org_branch_contacts (
+      branch_id INT NOT NULL,
+      contact_id INT NOT NULL,
+      PRIMARY KEY (branch_id, contact_id),
+      FOREIGN KEY (branch_id) REFERENCES org_branches(id) ON DELETE CASCADE,
+      FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   } catch (e) {
     console.error('[organizations] No se pudo asegurar tabla org_branches:', e?.message || e);
   }
@@ -180,7 +190,7 @@ router.get('/', requireAuth, async (req, res) => {
         o.razon_social,
         o.name,
         o.industry, o.phone, o.website, o.ruc, o.address, o.city, o.city_id, o.country,
-        o.label, o.owner_user_id, o.created_by_user_id, o.visibility, o.notes,
+        o.label, o.owner_user_id, o.advisor_user_id, o.created_by_user_id, o.visibility, o.notes,
         o.is_agent, o.modalities_supported,
         o.email, o.rubro, o.tipo_org, o.operacion, o.hoja_ruta, o.default_customs_broker_org_id,
         o.supplier_bank_name, o.supplier_bank_account, o.supplier_bank_currency,
@@ -270,6 +280,7 @@ router.post('/', requireAuth, async (req, res) => {
 
     const rs =
       toUpperText(razon_social || '') || toUpperText(name || '');
+    const commercialName = toUpperText(name || '') || rs;
     if (!rs) return res.status(400).json({ error: 'razon_social es requerido' });
     const normalizedRuc = String(ruc || '').trim();
     const normalizedEmail = String(email || '').trim().toLowerCase();
@@ -289,6 +300,7 @@ router.post('/', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Debe cargar una sucursal o casa matriz' });
     }
     const preparedBranches = [];
+    const usedPoints = new Set();
     for (let index = 0; index < branchList.length; index += 1) {
       const branch = branchList[index];
       const branchName = String(branch?.name || '').trim();
@@ -298,8 +310,12 @@ router.post('/', requireAuth, async (req, res) => {
         branch?.city || selectedCity.name,
         true
       );
+      const point = branchPoint(branch?.expedition_point);
+      if (point && usedPoints.has(point)) return res.status(400).json({ error: 'El punto de sucursal se repite dentro de la organización' });
+      if (point) usedPoints.add(point);
       preparedBranches.push({
         ...branch,
+        expedition_point: point,
         name: branchName,
         address: toNull(branch?.address) || toNull(address),
         city_id: branchCity.id,
@@ -317,6 +333,7 @@ router.post('/', requireAuth, async (req, res) => {
       else branch.is_default = 0;
     });
 
+    await ensureProspectSchema();
     const conn = await db.getConnection();
     let row;
     try {
@@ -340,7 +357,7 @@ router.post('/', requireAuth, async (req, res) => {
       `,
       [
         rs,
-        rs,
+        commercialName,
         industry,
         phone,
         website,
@@ -381,13 +398,13 @@ router.post('/', requireAuth, async (req, res) => {
         o.id,
         o.razon_social, o.name,
         o.industry, o.phone, o.website, o.ruc, o.address, o.city, o.city_id, o.country,
-        o.label, o.owner_user_id, o.created_by_user_id, o.visibility, o.notes,
+        o.label, o.owner_user_id, o.advisor_user_id, o.created_by_user_id, o.visibility, o.notes,
         o.is_agent, o.modalities_supported,
         o.email, o.rubro, o.tipo_org, o.operacion, o.hoja_ruta, o.default_customs_broker_org_id,
         o.supplier_bank_name, o.supplier_bank_account, o.supplier_bank_currency,
         o.supplier_bank_account_type, o.supplier_bank_holder, o.supplier_bank_holder_ruc,
         o.supplier_bank_cci_iban, o.supplier_bank_swift, o.supplier_bank_notes,
-        o.created_at, o.updated_at,
+        o.created_at, o.updated_at, o.deleted_at,
         o.budget_status, o.budget_profit AS budget_profit_value,
         u.name AS owner_user_name,
         u.email AS owner_user_email,
@@ -414,12 +431,13 @@ router.post('/', requireAuth, async (req, res) => {
           toNull(b?.country),
           toNull(b?.phone),
           toNull(b?.email),
+          b?.expedition_point || null,
           b?.is_default ? 1 : 0,
         ]);
         await conn.query(
           `
           INSERT INTO org_branches
-            (org_id, name, address, city, city_id, country, phone, email, is_default)
+            (org_id, name, address, city, city_id, country, phone, email, expedition_point, is_default)
           VALUES ?
           `,
           [values]
@@ -430,7 +448,45 @@ router.post('/', requireAuth, async (req, res) => {
          VALUES (?, ?, ?, ?, 'company')`,
         [normalizedContactName, normalizedEmail || null, toNull(phone), row.id]
       );
+      const [[primaryBranch]] = await conn.query(
+        'SELECT id FROM org_branches WHERE org_id = ? ORDER BY is_default DESC, id ASC LIMIT 1', [row.id]
+      );
+      if (primaryBranch) await conn.query(
+        'INSERT INTO org_branch_contacts (branch_id, contact_id) VALUES (?, ?)',
+        [primaryBranch.id, contactResult.insertId]
+      );
 
+      const orgTypeLc = String(tipo_org || '').trim().toLowerCase();
+      const shouldCreateProspect = !skip_prospect && !['despachante', 'proveedor', 'flete'].includes(orgTypeLc);
+      if (shouldCreateProspect) {
+        const [[businessUnit]] = await conn.query(
+          "SELECT id FROM business_units WHERE key_slug = 'atm-industrial' LIMIT 1"
+        );
+        const [[prospectStage]] = await conn.query(
+          "SELECT id, pipeline_id FROM stages WHERE pipeline_id = 1 AND LOWER(TRIM(name)) = 'prospecto' ORDER BY id LIMIT 1"
+        );
+        if (!businessUnit || !prospectStage) {
+          throw Object.assign(new Error('No está configurada la etapa Prospecto de ATM Industrial'), { statusCode: 500 });
+        }
+        const [[defaultBranch]] = await conn.query(
+          'SELECT id FROM org_branches WHERE org_id = ? ORDER BY is_default DESC, id ASC LIMIT 1',
+          [row.id]
+        );
+        const advisorId = Number(owner_user_id || row.owner_user_id || row.created_by_user_id || req.user?.id || 0) || null;
+        const created = await createProspectWithActivity(conn, {
+          orgId: row.id,
+          contactId: contactResult.insertId,
+          branchId: defaultBranch?.id || null,
+          advisorUserId: advisorId,
+          createdByUserId: Number(req.user?.id || row.created_by_user_id || 0) || null,
+          businessUnitId: businessUnit.id,
+          pipelineId: prospectStage.pipeline_id,
+          stageId: prospectStage.id,
+          title: `Prospección - ${row.name || row.razon_social}`,
+          source: 'Alta de organización',
+        });
+        row.prospect = created;
+      }
       await recordAuditChange(conn, {
         req, action: 'create', entity: 'organization', entityId: row.id,
         after: await auditSnapshot(conn, 'organization', row.id),
@@ -449,81 +505,19 @@ router.post('/', requireAuth, async (req, res) => {
         after: await auditSnapshot(conn, 'contact', contactResult.insertId),
         description: 'Creó contacto principal',
       });
+      if (row.prospect?.id) {
+        await recordAuditChange(conn, {
+          req, action: 'create', entity: 'deal', entityId: row.prospect.id,
+          after: await auditSnapshot(conn, 'deal', row.prospect.id),
+          description: 'Creó prospecto automático',
+        });
+      }
       await conn.commit();
     } catch (error) {
       await conn.rollback();
       throw error;
     } finally {
       conn.release();
-    }
-
-    // Crear tarjeta de Prospecto en ATM INDUSTRIAL (pipeline 1) solo para clientes/prospectos
-    const orgTypeLc = String(tipo_org || '').trim().toLowerCase();
-    const shouldCreateProspect =
-      !skip_prospect && (
-        !orgTypeLc ||
-        !['despachante', 'proveedor', 'flete'].includes(orgTypeLc)
-      );
-    if (shouldCreateProspect) try {
-      const pipelineId = 1;
-      const stageName = 'Prospecto';
-      const buKey = 'atm-industrial';
-
-      const [[stage]] = await db.query(
-        'SELECT id FROM stages WHERE pipeline_id = ? AND name = ? LIMIT 1',
-        [pipelineId, stageName]
-      );
-      const [[bu]] = await db.query(
-        'SELECT id FROM business_units WHERE key_slug = ? LIMIT 1',
-        [buKey]
-      );
-
-      if (stage?.id && bu?.id) {
-        const [[existing]] = await db.query(
-          'SELECT id FROM deals WHERE org_id = ? AND pipeline_id = ? AND stage_id = ? LIMIT 1',
-          [row.id, pipelineId, stage.id]
-        );
-        if (!existing) {
-          const createdById = row.created_by_user_id ?? (req.user ? Number(req.user.id) : null);
-          const title = row.name || row.razon_social || 'Prospecto';
-          const tmpRef = `PROS-${row.id}-${Date.now().toString(36)}-${Math.random()
-            .toString(36)
-            .slice(2, 6)}`.slice(0, 32);
-          const [dealIns] = await db.query(
-            `INSERT INTO deals(
-               reference, title, value, status,
-               pipeline_id, business_unit_id, stage_id,
-               contact_id, org_id,
-               advisor_user_id, created_by_user_id
-             )
-             VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-            [
-              tmpRef,
-              title,
-              0,
-              'open',
-              pipelineId,
-              bu.id,
-              stage.id,
-              null,
-              row.id,
-              createdById,
-              createdById,
-            ]
-          );
-
-          await logAudit({
-            req,
-            action: 'create',
-            entity: 'deal',
-            entityId: dealIns.insertId,
-            description: `Creó prospecto para organización ${row.name}`,
-            meta: { org_id: row.id, pipeline_id: pipelineId, stage_id: stage.id },
-          });
-        }
-      }
-    } catch (e) {
-      console.error('[organizations:post] No se pudo crear prospecto en pipeline:', e?.message || e);
     }
 
     res.status(201).json(row);
@@ -534,20 +528,52 @@ router.post('/', requireAuth, async (req, res) => {
 });
 
 /* ===================== SUCURSALES ===================== */
+function branchPoint(value) {
+  const point = String(value ?? '').trim();
+  if (!point) return null;
+  if (!/^\d{3}$/.test(point) || point === '000') {
+    throw Object.assign(new Error('El punto de expedición debe tener tres dígitos (001 a 999)'), { statusCode: 400 });
+  }
+  return point;
+}
+
+async function validateBranchContacts(conn, orgId, ids) {
+  if (!Array.isArray(ids)) throw Object.assign(new Error('Contactos inválidos'), { statusCode: 400 });
+  const unique = [...new Set(ids.map(Number))];
+  if (unique.some((value) => !Number.isSafeInteger(value) || value <= 0)) {
+    throw Object.assign(new Error('Contactos inválidos'), { statusCode: 400 });
+  }
+  if (!unique.length) return unique;
+  const [rows] = await conn.query(
+    `SELECT id FROM contacts WHERE org_id = ? AND deleted_at IS NULL AND id IN (${unique.map(() => '?').join(',')})`,
+    [orgId, ...unique]
+  );
+  if (rows.length !== unique.length) throw Object.assign(new Error('Todos los contactos deben pertenecer a esta organización'), { statusCode: 400 });
+  return unique;
+}
+
 router.get('/:id/branches', requireAuth, async (req, res) => {
   const id = Number(req.params.id || 0);
   if (!id) return res.status(400).json({ error: 'id invalido' });
   try {
     const [rows] = await db.query(
       `
-      SELECT id, org_id, name, address, city, city_id, country, phone, email, latitude, longitude, maps_url, is_default, created_at, updated_at
+      SELECT id, org_id, name, address, city, city_id, country, phone, email, latitude, longitude, maps_url, expedition_point, is_default, created_at, updated_at
       FROM org_branches
       WHERE org_id = ?
       ORDER BY is_default DESC, name ASC, id ASC
       `,
       [id]
     );
-    res.json(rows);
+    const [links] = await db.query(
+      'SELECT bc.branch_id, bc.contact_id FROM org_branch_contacts bc JOIN org_branches b ON b.id = bc.branch_id WHERE b.org_id = ?', [id]
+    );
+    const contactsByBranch = new Map();
+    for (const link of links) {
+      if (!contactsByBranch.has(link.branch_id)) contactsByBranch.set(link.branch_id, []);
+      contactsByBranch.get(link.branch_id).push(link.contact_id);
+    }
+    res.json(rows.map((row) => ({ ...row, contact_ids: contactsByBranch.get(row.id) || [] })));
   } catch (e) {
     console.error('[organizations:branches:list]', e);
     res.status(500).json({ error: 'No se pudieron listar sucursales' });
@@ -568,22 +594,26 @@ router.post('/:id/branches', requireAuth, async (req, res) => {
     latitude = null,
     longitude = null,
     maps_url = null,
+    expedition_point = null,
+    contact_ids = [],
     is_default = 0,
   } = req.body || {};
   if (!address && !name) {
     return res.status(400).json({ error: 'name o address requerido' });
   }
   try {
+    const point = branchPoint(expedition_point);
     const selectedCity = await resolveCitySelection(city_id, city, true);
     const { after: row } = await auditedRowMutation(db, {
       req, action: 'create', entity: 'branch', rootEntity: 'organization', rootEntityId: id,
       description: 'Creó sucursal',
       run: async (conn) => {
+        const contacts = await validateBranchContacts(conn, id, contact_ids);
         const [insert] = await conn.query(
       `
       INSERT INTO org_branches
-        (org_id, name, address, city, city_id, country, phone, email, latitude, longitude, maps_url, is_default)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (org_id, name, address, city, city_id, country, phone, email, latitude, longitude, maps_url, expedition_point, is_default)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         id,
@@ -597,16 +627,18 @@ router.post('/:id/branches', requireAuth, async (req, res) => {
         Number.isFinite(Number(latitude)) ? Number(latitude) : null,
         Number.isFinite(Number(longitude)) ? Number(longitude) : null,
         maps_url,
+        point,
         is_default ? 1 : 0,
       ]
         );
+        if (contacts.length) await conn.query('INSERT INTO org_branch_contacts (branch_id, contact_id) VALUES ?', [contacts.map((contactId) => [insert.insertId, contactId])]);
         return insert;
       },
     });
     res.status(201).json(row);
   } catch (e) {
     console.error('[organizations:branches:create]', e);
-    res.status(500).json({ error: 'No se pudo crear sucursal' });
+    res.status(e.statusCode || (e.code === 'ER_DUP_ENTRY' ? 409 : 500)).json({ error: e.code === 'ER_DUP_ENTRY' ? 'Ese punto de expedición ya se usa en otra sucursal de la organización' : e.message || 'No se pudo crear sucursal' });
   }
 });
 
@@ -625,6 +657,8 @@ router.put('/:id/branches/:branchId', requireAuth, async (req, res) => {
     latitude = undefined,
     longitude = undefined,
     maps_url = undefined,
+    expedition_point = undefined,
+    contact_ids = undefined,
     is_default = undefined,
   } = req.body || {};
   try {
@@ -643,21 +677,27 @@ router.put('/:id/branches/:branchId', requireAuth, async (req, res) => {
     if (latitude !== undefined) { sets.push('latitude = ?'); params.push(Number.isFinite(Number(latitude)) ? Number(latitude) : null); }
     if (longitude !== undefined) { sets.push('longitude = ?'); params.push(Number.isFinite(Number(longitude)) ? Number(longitude) : null); }
     if (maps_url !== undefined) { sets.push('maps_url = ?'); params.push(maps_url || null); }
+    if (expedition_point !== undefined) { sets.push('expedition_point = ?'); params.push(branchPoint(expedition_point)); }
     if (is_default !== undefined) { sets.push('is_default = ?'); params.push(is_default ? 1 : 0); }
-    if (!sets.length) return res.status(400).json({ error: 'Sin cambios' });
+    if (!sets.length && contact_ids === undefined) return res.status(400).json({ error: 'Sin cambios' });
 
     const { after: row } = await auditedRowMutation(db, {
       req, action: 'update', entity: 'branch', entityId: branchId,
       rootEntity: 'organization', rootEntityId: id, description: 'Actualizó sucursal',
       run: async (conn, before) => {
         if (!before || Number(before.org_id) !== id) throw Object.assign(new Error('No encontrado'), { statusCode: 404 });
-        await conn.query(`UPDATE org_branches SET ${sets.join(', ')} WHERE id = ? AND org_id = ?`, [...params, branchId, id]);
+        if (sets.length) await conn.query(`UPDATE org_branches SET ${sets.join(', ')} WHERE id = ? AND org_id = ?`, [...params, branchId, id]);
+        if (contact_ids !== undefined) {
+          const contacts = await validateBranchContacts(conn, id, contact_ids);
+          await conn.query('DELETE FROM org_branch_contacts WHERE branch_id = ?', [branchId]);
+          if (contacts.length) await conn.query('INSERT INTO org_branch_contacts (branch_id, contact_id) VALUES ?', [contacts.map((contactId) => [branchId, contactId])]);
+        }
       },
     });
     res.json(row || null);
   } catch (e) {
     console.error('[organizations:branches:update]', e);
-    res.status(500).json({ error: 'No se pudo actualizar sucursal' });
+    res.status(e.statusCode || (e.code === 'ER_DUP_ENTRY' ? 409 : 500)).json({ error: e.code === 'ER_DUP_ENTRY' ? 'Ese punto de expedición ya se usa en otra sucursal de la organización' : e.message || 'No se pudo actualizar sucursal' });
   }
 });
 
@@ -671,13 +711,21 @@ router.delete('/:id/branches/:branchId', requireAuth, async (req, res) => {
       rootEntity: 'organization', rootEntityId: id, description: 'Eliminó sucursal',
       run: async (conn, before) => {
         if (!before || Number(before.org_id) !== id) throw Object.assign(new Error('No encontrado'), { statusCode: 404 });
+        const references = [
+          ['invoices', 'org_branch_id'], ['deals', 'org_branch_id'],
+          ['service_cases', 'org_branch_id'], ['client_doors', 'org_branch_id'],
+        ];
+        for (const [table, column] of references) {
+          const [[row]] = await conn.query(`SELECT COUNT(*) AS total FROM ${table} WHERE ${column} = ?`, [branchId]);
+          if (Number(row.total) > 0) throw Object.assign(new Error('Esta sucursal tiene documentos, operaciones o equipos vinculados y no se puede eliminar.'), { statusCode: 409 });
+        }
         await conn.query('DELETE FROM org_branches WHERE id = ? AND org_id = ?', [branchId, id]);
       },
     });
     res.json({ ok: true });
   } catch (e) {
     console.error('[organizations:branches:delete]', e);
-    res.status(500).json({ error: 'No se pudo eliminar sucursal' });
+    res.status(e.statusCode || 500).json({ error: e.statusCode ? e.message : 'No se pudo eliminar sucursal' });
   }
 });
 
@@ -947,7 +995,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'Organización no encontrada' });
 
     const [contacts] = await db.query(
-      `SELECT id, name, email, phone, title FROM contacts WHERE org_id = ? ORDER BY name`,
+      `SELECT id, name, email, phone, title FROM contacts WHERE org_id = ? AND deleted_at IS NULL ORDER BY name`,
       [id]
     );
 
@@ -1049,7 +1097,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
         o.id,
         o.razon_social, o.name,
         o.industry, o.phone, o.website, o.ruc, o.address, o.city, o.city_id, o.country,
-        o.label, o.owner_user_id, o.created_by_user_id, o.visibility, o.notes,
+        o.label, o.owner_user_id, o.advisor_user_id, o.created_by_user_id, o.visibility, o.notes,
         o.is_agent, o.modalities_supported,
         o.email, o.rubro, o.tipo_org, o.operacion, o.hoja_ruta, o.default_customs_broker_org_id,
         o.supplier_bank_name, o.supplier_bank_account, o.supplier_bank_currency,

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import multer from 'multer';
 import generateWorkOrderPDF from '../services/serviceWorkOrderPdfkit.js';
-import { normalizeDoorPrefix, nextDoorNumber, formatDoorCode } from '../services/serviceDoorCodes.js';
+import { normalizeDoorPrefix, branchDoorPrefix, nextDoorNumber, formatDoorCode } from '../services/serviceDoorCodes.js';
 import { listFollowupPins, setFollowupPin } from '../services/followupPins.js';
 
 const router = Router();
@@ -524,6 +524,54 @@ function ensureDoorCodeSchema() {
     });
   }
   return doorCodeSchemaPromise;
+}
+
+let branchDoorCodeSchemaPromise;
+function ensureBranchDoorCodeSchema() {
+  if (!branchDoorCodeSchemaPromise) {
+    branchDoorCodeSchemaPromise = pool.query(`CREATE TABLE IF NOT EXISTS service_door_branch_sequences (
+      branch_id INT NOT NULL PRIMARY KEY,
+      prefix VARCHAR(4) NOT NULL UNIQUE,
+      next_number INT UNSIGNED NOT NULL DEFAULT 1,
+      FOREIGN KEY (branch_id) REFERENCES org_branches(id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`).catch((error) => {
+      branchDoorCodeSchemaPromise = null;
+      throw error;
+    });
+  }
+  return branchDoorCodeSchemaPromise;
+}
+
+async function resolveDoorBranch(conn, orgId, branchId, lock = false) {
+  const [branches] = await conn.query(
+    `SELECT id, name FROM org_branches WHERE org_id = ? ORDER BY is_default DESC, id ASC ${lock ? 'FOR UPDATE' : ''}`,
+    [orgId]
+  );
+  const branch = branchId ? branches.find((item) => Number(item.id) === Number(branchId)) : branches.length === 1 ? branches[0] : null;
+  if (!branch && (branchId || branches.length > 1)) {
+    throw Object.assign(new Error('Seleccioná una sucursal válida para generar el Código ATM'), { statusCode: 400 });
+  }
+  return branch || null;
+}
+
+async function branchDoorCodeState(conn, org, branch) {
+  const [[sequence]] = await conn.query(
+    'SELECT prefix, next_number FROM service_door_branch_sequences WHERE branch_id = ?', [branch.id]
+  );
+  const prefix = sequence?.prefix || branchDoorPrefix(org.name || org.razon_social, branch.name);
+  if (!/^[A-Z]{3,4}$/.test(prefix)) {
+    throw Object.assign(new Error('El nombre de la sucursal no permite formar el Código ATM. Usá el nombre de empresa y la ubicación.'), { statusCode: 400 });
+  }
+  const [references] = await conn.query('SELECT org_id, org_branch_id, ref_int FROM client_doors WHERE ref_int LIKE ?', [`${prefix}%`]);
+  const [[owner]] = await conn.query('SELECT branch_id FROM service_door_branch_sequences WHERE prefix = ? AND branch_id <> ? LIMIT 1', [prefix, branch.id]);
+  const [[legacySequence]] = prefix.length === 3
+    ? await conn.query('SELECT org_id FROM service_door_sequences WHERE prefix = ? AND org_id <> ? LIMIT 1', [prefix, org.id])
+    : [[]];
+  const legacyOwner = references.some((row) =>
+    new RegExp(`^${prefix}\\d{3,}$`).test(String(row.ref_int || '').toUpperCase()) &&
+    (Number(row.org_id) !== Number(org.id) || (row.org_branch_id && Number(row.org_branch_id) !== Number(branch.id))));
+  return { prefix, locked: true, branchId: branch.id,
+    nextNumber: nextDoorNumber(references, prefix, sequence?.next_number), prefixAvailable: !owner && !legacyOwner && !legacySequence };
 }
 
 async function doorCodeState(conn, org, candidatePrefix = '') {
@@ -1061,7 +1109,7 @@ router.get('/stages', requireAuth, requireAnyRole('admin', 'service'), async (re
 
 router.get('/doors', requireAuth, requireAnyRole('admin', 'service'), async (req, res) => {
   const orgId = Number(req.query.org_id || 0);
-  let sql = `SELECT d.*, o.name AS org_name, o.ruc AS org_ruc,
+  let sql = `SELECT d.*, o.name AS org_name, o.ruc AS org_ruc, o.phone AS org_phone, o.address AS org_address,
                     ob.name AS org_branch_name, ob.address AS org_branch_address, ob.city AS org_branch_city, ob.country AS org_branch_country
                FROM client_doors d
                LEFT JOIN organizations o ON o.id = d.org_id
@@ -1089,31 +1137,34 @@ router.get('/doors/code-preview', requireAuth, requireAnyRole('admin', 'service'
   if (!Number.isInteger(orgId) || orgId <= 0) return res.status(400).json({ error: 'Organización inválida' });
   try {
     await ensureDoorCodeSchema();
+    await ensureBranchDoorCodeSchema();
     const [[org]] = await pool.query(
       'SELECT id, name, razon_social FROM organizations WHERE id = ? AND deleted_at IS NULL', [orgId]
     );
     if (!org) return res.status(404).json({ error: 'Organización no disponible' });
-    const state = await doorCodeState(pool, org);
-    const [[owner]] = await pool.query(
+    const branch = await resolveDoorBranch(pool, orgId, req.query.org_branch_id);
+    const state = branch ? await branchDoorCodeState(pool, org, branch) : await doorCodeState(pool, org);
+    const owner = branch ? null : (await pool.query(
       'SELECT org_id FROM service_door_sequences WHERE prefix = ? AND org_id <> ? LIMIT 1',
       [state.prefix, orgId]
-    );
+    ))[0][0];
     res.json({
       prefix: state.prefix,
       prefix_locked: state.locked,
       next_number: state.nextNumber,
-      prefix_available: !owner,
+      prefix_available: branch ? state.prefixAvailable : !owner,
+      org_branch_id: branch?.id || null,
     });
   } catch (error) {
     console.error('[service:door-code-preview]', error);
-    res.status(500).json({ error: 'No se pudo preparar el Código ATM' });
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'No se pudo preparar el Código ATM' });
   }
 });
 
 router.get('/doors/:id', requireAuth, requireAnyRole('admin', 'service'), async (req, res) => {
   const id = Number(req.params.id || 0);
   const [[door]] = await pool.query(
-    `SELECT d.*, o.name AS org_name, o.ruc AS org_ruc,
+    `SELECT d.*, o.name AS org_name, o.ruc AS org_ruc, o.phone AS org_phone, o.address AS org_address,
             ob.name AS org_branch_name, ob.address AS org_branch_address, ob.city AS org_branch_city, ob.country AS org_branch_country
        FROM client_doors d
        LEFT JOIN organizations o ON o.id = d.org_id
@@ -1426,6 +1477,7 @@ router.post('/doors', requireAuth, requireAnyRole('admin', 'service'), async (re
   let conn;
   try {
     await ensureDoorCodeSchema();
+    await ensureBranchDoorCodeSchema();
     conn = await pool.getConnection();
     await conn.beginTransaction();
     const [[org]] = await conn.query(
@@ -1433,16 +1485,24 @@ router.post('/doors', requireAuth, requireAnyRole('admin', 'service'), async (re
       [orgId]
     );
     if (!org) throw Object.assign(new Error('La organización no está disponible'), { statusCode: 400 });
+    const branch = await resolveDoorBranch(conn, orgId, org_branch_id, true);
     const requestedPrefix = normalizeDoorPrefix(code_prefix);
-    const state = await doorCodeState(conn, org, requestedPrefix);
-    if (!/^[A-Z]{3}$/.test(state.prefix)) {
+    const state = branch ? await branchDoorCodeState(conn, org, branch) : await doorCodeState(conn, org, requestedPrefix);
+    if (!branch && !/^[A-Z]{3}$/.test(state.prefix)) {
       throw Object.assign(new Error('El prefijo ATM debe tener tres letras'), { statusCode: 400 });
     }
-    if (state.locked && requestedPrefix && requestedPrefix !== state.prefix) {
+    if (!branch && state.locked && requestedPrefix && requestedPrefix !== state.prefix) {
       throw Object.assign(new Error('El prefijo ATM de esta organización ya está fijado'), { statusCode: 409 });
     }
+    if (branch && !state.prefixAvailable) {
+      throw Object.assign(new Error('El prefijo ATM de esta sucursal coincide con otra. Ajustá el nombre de la sucursal.'), { statusCode: 409 });
+    }
     const code = formatDoorCode(state.prefix, state.nextNumber);
-    if (!state.locked) {
+    if (branch) {
+      const [[saved]] = await conn.query('SELECT branch_id FROM service_door_branch_sequences WHERE branch_id = ?', [branch.id]);
+      if (saved) await conn.query('UPDATE service_door_branch_sequences SET next_number = ? WHERE branch_id = ?', [state.nextNumber + 1, branch.id]);
+      else await conn.query('INSERT INTO service_door_branch_sequences (branch_id, prefix, next_number) VALUES (?, ?, ?)', [branch.id, state.prefix, state.nextNumber + 1]);
+    } else if (!state.locked) {
       await conn.query(
         'INSERT INTO service_door_sequences (org_id, prefix, next_number) VALUES (?, ?, ?)',
         [orgId, state.prefix, state.nextNumber + 1]
@@ -1457,7 +1517,7 @@ router.post('/doors', requireAuth, requireAnyRole('admin', 'service'), async (re
       `INSERT INTO client_doors
        (org_id, org_branch_id, placa_id, ref_int, nro_serie, nombre, sector, marca, modelo, dimensiones, fecha_instalacion, fecha_ultimo_mantenimiento, notas)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [orgId, org_branch_id || null, plate, code, nro_serie || null, nombre || null,
+      [orgId, branch?.id || null, plate, code, nro_serie || null, nombre || null,
         sector || null, brand, modelo || null, dimensiones || null,
         fecha_instalacion || null, fecha_ultimo_mantenimiento || null, notas || null]
     );
@@ -1475,7 +1535,7 @@ router.post('/doors', requireAuth, requireAnyRole('admin', 'service'), async (re
   } catch (error) {
     if (conn) await conn.rollback();
     if (error?.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ error: 'Ese prefijo ATM ya pertenece a otra organización. Elegí otro.' });
+      return res.status(409).json({ error: 'Ese prefijo ATM ya está en uso. Revisá el nombre de la sucursal.' });
     }
     console.error('[service:doors:create]', error);
     res.status(error.statusCode || 500).json({ error: error.message || 'No se pudo crear el equipo' });
@@ -1617,7 +1677,7 @@ router.get('/cases', requireAuth, requireAnyRole('admin', 'service'), async (req
 });
 
 router.post('/cases', requireAuth, requireAnyRole('admin', 'service'), async (req, res) => {
-  const { door_id, door_ids, scheduled_date, assigned_to, stage_id, org_branch_id } = req.body || {};
+  const { door_id, door_ids, scheduled_date, assigned_to, org_branch_id } = req.body || {};
   const title = String(req.body?.title || '').trim();
   if (title.length > 255) return res.status(400).json({ error: 'El título debe tener 255 caracteres o menos' });
   const doorIds = Array.isArray(door_ids) ? door_ids.map((x) => Number(x)).filter(Boolean) : [];
@@ -1638,10 +1698,11 @@ router.post('/cases', requireAuth, requireAnyRole('admin', 'service'), async (re
   );
   if (!activeOrganization) return res.status(400).json({ error: 'La organización no está disponible' });
 
-  const [[firstStage]] = await pool.query(
-    'SELECT id FROM service_stages WHERE pipeline_id = 1 ORDER BY order_index ASC LIMIT 1'
+  const [[quoteStage]] = await pool.query(
+    "SELECT id FROM service_stages WHERE pipeline_id = 1 AND LOWER(TRIM(name)) = 'a cotizar' LIMIT 1"
   );
-  const useStage = Number(stage_id || firstStage?.id || 0);
+  if (!quoteStage) return res.status(409).json({ error: 'Falta la etapa A cotizar en el embudo de servicio' });
+  const useStage = Number(quoteStage.id);
 
   const reference = await nextServiceReference(pool);
   const primaryDoorId = doors[0].id;
@@ -3312,6 +3373,7 @@ router.get('/cases/:id/work-order/pdf', requireAuth, requireAnyRole('admin', 'se
   try {
     const id = Number(req.params.id || 0);
     if (!id) return res.status(400).json({ error: 'id invalido' });
+
     const [[row]] = await pool.query(
       `SELECT sc.*, o.name AS org_name, o.ruc AS org_ruc, o.phone AS org_phone, o.email AS org_email,
               ob.name AS org_branch_name, ob.address AS org_branch_address, ob.city AS org_branch_city,
@@ -3387,7 +3449,7 @@ router.get('/cases/:id/work-order/pdf', requireAuth, requireAnyRole('admin', 'se
         address: row.org_branch_address || '',
         items: pdfItems,
         issue_date: new Date(),
-        signature: cfMap.tecnicos_responsables || '',
+        signature: '',
         signature_phone: '',
       },
       res

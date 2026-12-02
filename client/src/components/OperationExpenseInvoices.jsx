@@ -732,7 +732,7 @@ export default function OperationExpenseInvoices({
         setFormError("La suma de gravados/exentos supera el total.");
         return;
       }
-    } else if (entryMode !== "detalle") {
+    } else if (entryMode !== "detalle" && form.tax_mode !== "exento") {
       const vex = parseCurrencyInput(form.iva_exempt || "");
       const vnt = parseCurrencyInput(form.iva_no_taxed || "");
       if (vex > 0 || vnt > 0) {
@@ -804,7 +804,7 @@ export default function OperationExpenseInvoices({
         iva_10: computedTax.iva10 || 0,
         iva_5: computedTax.iva5 || 0,
         iva_exempt:
-          entryMode === "detalle" ? itemsTotals.ex || 0 : parseCurrencyInput(form.iva_exempt) || null,
+          entryMode === "detalle" ? itemsTotals.ex || 0 : form.tax_mode === "exento" ? amount_total : parseCurrencyInput(form.iva_exempt) || null,
         iva_no_taxed: parseCurrencyInput(form.iva_no_taxed) || null,
         supplier_id,
         supplier_name: form.supplier_name || null,
@@ -1352,6 +1352,7 @@ export default function OperationExpenseInvoices({
                   >
                     <option value="solo10">Solo 10%</option>
                     <option value="solo5">Solo 5%</option>
+                    <option value="exento">Solo exento (0%)</option>
                     <option value="mixto">Mixto (10% + 5%)</option>
                   </select>
                 </div>
@@ -1436,6 +1437,7 @@ export default function OperationExpenseInvoices({
                 <div className="md:col-span-2 text-xs text-slate-600">
                   IVA 10%: {formatCurrencyDisplay(computedTax.iva10, form.currency_code)} · IVA 5%:{" "}
                   {formatCurrencyDisplay(computedTax.iva5, form.currency_code)}
+                  {form.tax_mode === "exento" && <> · Exento: {formatCurrencyDisplay(totalNum, form.currency_code)}</>}
                 </div>
               </div>
             ) : (

@@ -8,7 +8,6 @@ import React, {
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth.jsx";
-import DetCosSheet from "./DetCosSheet";
 import QuoteEditor from "./QuoteEditor";
 import ReportPreview from "../components/op-details/ReportPreview";
 import OperationExpenseInvoices from "../components/OperationExpenseInvoices.jsx";
@@ -1353,11 +1352,6 @@ export default function OperationDetailIndustrial() {
     { id: "estado-cuenta", kind: "base", label: "Estado de cuenta" },
     ...(hasIssuedSalesInvoice ? [{ id: "logistica-cobros", kind: "base", label: "Logística y cobros" }] : []),
     {
-      id: "detcos",
-      kind: "base",
-      label: "Planilla de costos (DET COS)",
-    },
-    {
       id: "detalle-oferta",
       kind: "base",
       label: "Detalle de oferta",
@@ -2220,19 +2214,7 @@ export default function OperationDetailIndustrial() {
       <div className="grid grid-cols-1 xl:grid-cols-[1fr_380px] gap-4">
         {/* PRINCIPAL */}
         <section className="space-y-4">
-          {activeTab === "detcos" ? (
-            <DetCosSheet
-              deal={deal}
-              cf={{
-                modalidad_carga:
-                  (cf["modalidad_carga"] || {}).value,
-                tipo_carga: (cf["tipo_carga"] || {}).value,
-                origen_pto: (cf["origen_pto"] || {}).value,
-                destino_pto: (cf["destino_pto"] || {}).value,
-                mercaderia: (cf["mercaderia"] || {}).value,
-              }}
-            />
-          ) : activeTab === "gastos" ? (
+          {activeTab === "gastos" ? (
             <div />
           ) : activeTab === "administracion" ? (
             <AdminOpsPanel
@@ -2274,6 +2256,8 @@ export default function OperationDetailIndustrial() {
                 quoteId={quoteId}
                 dealId={Number(id)}
                 initialRevisionId={currentIndustrialRevisionId || null}
+                supplierDocuments={flatFiles.map((file) => ({ ...file, display_name: fileLabels[file.id] }))}
+                supplierFileUrl={resolveUploadUrl}
                 key={`${quoteId}-${currentIndustrialRevisionId || "base"}`}
               />
             ) : (

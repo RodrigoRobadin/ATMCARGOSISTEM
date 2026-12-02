@@ -2,6 +2,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { api } from "../../api";
+import DoorTechnicalPanel from "./DoorTechnicalPanel.jsx";
+import { isRpDoor } from "./doorTechnicalModel.js";
 
 export default function ServiceDoorDetail() {
   const { id } = useParams();
@@ -9,17 +11,87 @@ export default function ServiceDoorDetail() {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [typeFilter, setTypeFilter] = useState("todos");
+  const [technicalSheet, setTechnicalSheet] = useState({});
+  const [attachments, setAttachments] = useState([]);
+  const [pendingPdf, setPendingPdf] = useState(null);
+  const [pendingPhotos, setPendingPhotos] = useState([]);
+  const [technicalSaving, setTechnicalSaving] = useState(false);
+  const [technicalError, setTechnicalError] = useState("");
 
   useEffect(() => {
     (async () => {
       try {
         const { data } = await api.get(`/service/doors/${id}`);
         setData(data);
+        try {
+          const { data: technical } = await api.get(`/service/doors/${id}/technical`);
+          setTechnicalSheet(technical?.sheet?.data || {});
+          setAttachments(technical?.attachments || []);
+        } catch {
+          setTechnicalError("No se pudo cargar la ficha técnica.");
+        }
       } catch (e) {
         setError("No se pudo cargar el equipo");
       }
     })();
   }, [id]);
+
+  async function saveTechnical() {
+    if (technicalSaving) return;
+    if (Object.keys(technicalSheet).length && !isRpDoor(data?.door?.modelo)) {
+      alert("La ficha escrita RP solo corresponde a modelos RP");
+      return;
+    }
+    setTechnicalSaving(true);
+    setTechnicalError("");
+    try {
+      if (Object.keys(technicalSheet).length) {
+        await api.put(`/service/doors/${id}/technical`, { type: "RP", data: technicalSheet });
+      }
+      const upload = async (kind, file) => {
+        const form = new FormData();
+        form.append("kind", kind);
+        form.append("file", file);
+        await api.post(`/service/doors/${id}/technical/attachments`, form);
+      };
+      if (pendingPdf) {
+        await upload("technical_sheet", pendingPdf);
+        setPendingPdf(null);
+      }
+      for (const photo of pendingPhotos) {
+        await upload("photo", photo);
+        setPendingPhotos((current) => current.filter((item) => item !== photo));
+      }
+      const { data: technical } = await api.get(`/service/doors/${id}/technical`);
+      setAttachments(technical.attachments || []);
+    } catch (error) {
+      setTechnicalError(error?.response?.data?.error || "No se pudo guardar la ficha o los adjuntos.");
+      const { data: technical } = await api.get(`/service/doors/${id}/technical`).catch(() => ({ data: null }));
+      if (technical) setAttachments(technical.attachments || []);
+    } finally {
+      setTechnicalSaving(false);
+    }
+  }
+
+  async function removeAttachment(attachment) {
+    if (!window.confirm(`¿Quitar ${attachment.original_name}?`)) return;
+    try {
+      await api.delete(`/service/doors/${id}/technical/attachments/${attachment.id}`);
+      setAttachments((current) => current.filter((item) => item.id !== attachment.id));
+    } catch (error) {
+      setTechnicalError(error?.response?.data?.error || "No se pudo quitar el adjunto.");
+    }
+  }
+
+  async function clearTechnicalSheet() {
+    if (!window.confirm("¿Borrar los datos escritos de la ficha RP?")) return;
+    try {
+      await api.delete(`/service/doors/${id}/technical`);
+      setTechnicalSheet({});
+    } catch (error) {
+      setTechnicalError(error?.response?.data?.error || "No se pudo borrar la ficha escrita.");
+    }
+  }
 
   const safeData = data || {};
   const { door, components, actuators, history, timeline } = safeData;
@@ -166,6 +238,24 @@ export default function ServiceDoorDetail() {
           </ul>
         </div>
       </div>
+
+      <section id="technical" className="border-t pt-2">
+        {technicalError && <div className="text-sm text-red-700" role="alert">{technicalError}</div>}
+        <DoorTechnicalPanel
+          door={door}
+          sheet={technicalSheet}
+          onSheetChange={setTechnicalSheet}
+          onClearSheet={clearTechnicalSheet}
+          attachments={attachments}
+          pendingPdf={pendingPdf}
+          setPendingPdf={setPendingPdf}
+          pendingPhotos={pendingPhotos}
+          setPendingPhotos={setPendingPhotos}
+          onRemoveAttachment={removeAttachment}
+          onSave={saveTechnical}
+          saving={technicalSaving}
+        />
+      </section>
 
       <div className="bg-white border rounded-lg p-3">
         <div className="flex items-center justify-between gap-3 mb-2">

@@ -68,6 +68,7 @@ import adminFinanceRouter from './routes/adminFinance.js';
 import confirmedSalesReportRouter from './routes/confirmedSalesReport.js';
 import industrialPlanningRouter from './routes/industrialPlanning.js';
 import serviceRouter from './routes/service.js';
+import serviceDoorTechnicalRouter from './routes/serviceDoorTechnical.js';
 import containerRouter from './routes/container.js';
 import accountsPayableRouter from './routes/accountsPayable.js';
 import bankReconciliationRouter from './routes/bankReconciliation.js';
@@ -278,6 +279,7 @@ app.use('/api/commercial-dashboard', commercialDashboardRouter);
 app.use('/api/commissions', commissionsRouter);
 app.use('/api/mobile', mobileRouter);
 app.use('/api/service', serviceRouter);
+app.use('/api/service/doors', serviceDoorTechnicalRouter);
 app.use('/api/container', containerRouter);
 
 // ⭐️ Operaciones (crear/leer y PUT por tipo: air/ocean/road/multimodal)

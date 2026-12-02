@@ -227,10 +227,12 @@ export function RichTextDialogField({
   dialogTitle = "Editar texto con formato",
   minHeightClass = "min-h-[160px]",
   widthClass = "w-[220px] max-w-[220px]",
+  extraFields = [],
 }) {
   const [open, setOpen] = useState(false);
   const [draftHtml, setDraftHtml] = useState(sanitizeRichTextHtml(value));
   const [draftText, setDraftText] = useState(htmlToPlainText(value));
+  const [draftFields, setDraftFields] = useState({});
 
   useEffect(() => {
     if (open) return;
@@ -248,13 +250,14 @@ export function RichTextDialogField({
     const safeHtml = sanitizeRichTextHtml(value);
     setDraftHtml(safeHtml);
     setDraftText(htmlToPlainText(safeHtml));
+    setDraftFields(Object.fromEntries(extraFields.map((field) => [field.key, field.value ?? ""])));
     setOpen(true);
   };
 
   const closeDialog = () => setOpen(false);
 
   const saveDialog = () => {
-    onChange?.({ html: draftHtml, text: draftText });
+    onChange?.({ html: draftHtml, text: draftText, fields: draftFields });
     setOpen(false);
   };
 
@@ -294,6 +297,17 @@ export function RichTextDialogField({
               </button>
             </div>
             <div className="p-4">
+              {extraFields.length > 0 && <div className="mb-4 grid gap-3 sm:grid-cols-2">
+                {extraFields.map((field) => <label key={field.key} className="text-sm text-slate-700">
+                  {field.label}
+                  <input
+                    className="mt-1 w-full rounded border border-slate-300 px-3 py-2"
+                    value={draftFields[field.key] ?? ""}
+                    maxLength={field.maxLength || 120}
+                    onChange={(event) => setDraftFields((current) => ({ ...current, [field.key]: event.target.value }))}
+                  />
+                </label>)}
+              </div>}
               <RichTextEditor
                 value={draftHtml}
                 placeholder={placeholder}

@@ -356,6 +356,7 @@ export default function Organizations() {
                     >
                       {r.razon_social || r.name}
                     </Link>
+                    {r.name && r.razon_social && r.name !== r.razon_social && <div className="text-xs text-slate-500">{r.name}</div>}
                   </td>
                   <td className="p-2">{r.ruc || '—'}</td>
                   <td className="p-2">{r.address || '—'}</td>
@@ -447,6 +448,7 @@ export function NewOrganizationModal({
   initialExecutiveId = null,
 }) {
   const [razonSocial, setRazonSocial] = useState('');
+  const [commercialName, setCommercialName] = useState('');
   const [ruc, setRuc] = useState('');
   const [contactName, setContactName] = useState('');
   const [address, setAddress] = useState('');
@@ -461,7 +463,7 @@ export function NewOrganizationModal({
   const [operacion, setOperacion] = useState('');
   const [notes, setNotes] = useState('');
   const [branches, setBranches] = useState([
-    { name: 'Casa matriz', address: '', city: '', city_id: '', country: '', is_default: 1 },
+    { name: 'Casa matriz', address: '', city: '', city_id: '', country: '', expedition_point: '', is_default: 1 },
   ]);
   const [supplierBank, setSupplierBank] = useState({
     supplier_bank_name: '',
@@ -564,7 +566,7 @@ export function NewOrganizationModal({
       const execId = accountExecutiveId ? Number(accountExecutiveId) : null;
       const { data: created } = await api.post('/organizations', {
         razon_social: razonSocial.trim(),
-        name: razonSocial.trim(),
+        name: commercialName.trim() || razonSocial.trim(),
         ruc: ruc.trim(),
         contact_name: contactName.trim(),
         address: address || null,
@@ -626,7 +628,7 @@ export function NewOrganizationModal({
         )}
 
         {/* Fila 1: identificación */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-3">
           <label className="block text-sm">
             Razón Social *
             <input
@@ -635,6 +637,16 @@ export function NewOrganizationModal({
               onChange={(e) => setRazonSocial(e.target.value.toUpperCase())}
               required
             />
+          </label>
+          <label className="block text-sm">
+            Nombre de empresa / fantasía
+            <input className="w-full border rounded-lg px-3 py-2" value={commercialName}
+              onChange={(e) => {
+                const next = e.target.value;
+                setCommercialName(next);
+                setBranches((prev) => prev.map((branch, index) => index === 0 && (branch.name === 'Casa matriz' || branch.name === `${commercialName} Matriz`)
+                  ? { ...branch, name: next ? `${next} Matriz` : 'Casa matriz' } : branch));
+              }} placeholder="Ej. Fortis" />
           </label>
           <label className="block text-sm">
             RUC *
@@ -741,7 +753,7 @@ export function NewOrganizationModal({
             </div>
           )}
           {branches.map((b, idx) => (
-            <div key={idx} className="grid min-w-0 grid-cols-1 gap-2 mb-2 sm:grid-cols-2 lg:grid-cols-6">
+            <div key={idx} className="grid min-w-0 grid-cols-1 gap-2 mb-2 sm:grid-cols-2 lg:grid-cols-7">
               <input
                 className="min-w-0 w-full border rounded-lg px-2 py-1 text-sm"
                 placeholder="Nombre"
@@ -786,6 +798,9 @@ export function NewOrganizationModal({
                   )
                 }
               />
+              <input className="min-w-0 w-full border rounded-lg px-2 py-1 text-sm" placeholder="Punto (001)" inputMode="numeric" maxLength={3}
+                value={b.expedition_point || ''}
+                onChange={(e) => setBranches((prev) => prev.map((x, i) => i === idx ? { ...x, expedition_point: e.target.value.replace(/\D/g, '').slice(0, 3) } : x))} />
               <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-1">
                 <label className="text-xs flex items-center gap-2">
                   <input

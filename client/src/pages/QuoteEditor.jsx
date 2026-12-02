@@ -6,6 +6,7 @@ import { useAuth } from "../auth.jsx";
 import { RichTextDialogField } from "../components/RichTextEditor.jsx";
 import OperationExpenseInvoices from "../components/OperationExpenseInvoices.jsx";
 import CommissionPanel from "../components/CommissionPanel.jsx";
+import SupplierQuoteImport from "../components/SupplierQuoteImport.jsx";
 import { formatLocaleNumber, parseLocaleNumber } from "../utils/localeNumber.js";
 
 function quoteRevisionSelectionStorageKey({ dealId = null, serviceCaseId = null } = {}) {
@@ -190,6 +191,9 @@ export default function QuoteEditor({
   ignoreInvoiceLock = false,
   enableRevisions = true,
   initialRevisionId = null,
+  supplierDocuments = null,
+  supplierFileUrl = null,
+  onSupplierImport = null,
 }) {
   const params = useParams();
   const location = useLocation();
@@ -1016,6 +1020,26 @@ export default function QuoteEditor({
     });
   }
 
+  function importSupplierItems(draft, logistics) {
+    if (isLocked) return;
+    setInputs((prev) => {
+      const filled = (prev.items || []).filter((item) => String(item.description || "").trim());
+      const imported = draft.map((item, index) => ({
+        ...emptyItem(filled.length + index + 1),
+        description: String(item.name || "").trim(),
+        observation: String(item.description || "").trim(),
+        qty: Number(item.quantity),
+        door_value_usd: opCurrency === "USD" && Number(item.unitCostUsd) > 0 ? Number(item.unitCostUsd) : "",
+      }));
+      return {
+        ...prev,
+        ...(logistics ? { supplier_logistics: logistics } : {}),
+        items: imported.length ? [...filled, ...imported] : prev.items,
+      };
+    });
+    onSupplierImport?.({ items: draft, logistics });
+  }
+
   function removeItem(i) {
     if (isLocked) return;
     setInputs((prev) => {
@@ -1365,6 +1389,15 @@ export default function QuoteEditor({
       {/* ---------------- TAB: OFERTA ---------------- */}
       {activeTab === "oferta" && (
         <div className={`space-y-3 ${lockClass}`}>
+          {supplierDocuments && supplierFileUrl && (
+            <SupplierQuoteImport
+              documents={supplierDocuments}
+              fileUrl={supplierFileUrl}
+              disabled={isLocked}
+              currency={opCurrency}
+              onConfirm={importSupplierItems}
+            />
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-5 gap-3">
             <div>
               <label className="text-xs text-slate-500">Flete Intl (Compra {currencyLabel})</label>
@@ -1587,13 +1620,19 @@ export default function QuoteEditor({
                         dialogTitle={`Observación del item ${it.line_no ?? idx + 1}`}
                         minHeightClass="min-h-[220px]"
                         widthClass="w-[220px] max-w-[220px]"
-                        onChange={({ html, text }) => {
+                        extraFields={[
+                          { key: "equipment_name", label: "Nombre", value: it.equipment_name || "" },
+                          { key: "sector", label: "Sector", value: it.sector || "" },
+                        ]}
+                        onChange={({ html, text, fields }) => {
                           setInputs((prev) => {
                             const items = [...(prev.items || [])];
                             items[idx] = {
                               ...items[idx],
                               observation_html: html,
                               observation: text,
+                              equipment_name: fields.equipment_name.trim(),
+                              sector: fields.sector.trim(),
                             };
                             return { ...prev, items };
                           });

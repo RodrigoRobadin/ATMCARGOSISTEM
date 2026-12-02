@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth.jsx';
+import { organizationIdentity } from '../utils/organizationIdentity.js';
 
 const money = (value, code = 'PYG') => `${code} ${Number(value || 0).toLocaleString('es-PY', { minimumFractionDigits: code === 'PYG' ? 0 : 2, maximumFractionDigits: code === 'PYG' ? 0 : 2 })}`;
 const statusLabel = (status) => ({ borrador: 'Borrador', enviada_aprobacion: 'Pendiente aprobacion', aprobada_facturar: 'Aprobada para facturar', facturada: 'Facturada', pago_parcial: 'Pago parcial', pagada: 'Pagada', anulada: 'Anulada' }[status] || status || 'Borrador');
@@ -182,7 +183,7 @@ export default function CommissionPanel({ operationId, source = {}, compact = fa
           <label className="text-sm md:col-span-2">Proveedor
             <select className="mt-1 w-full rounded border px-3 py-2" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
               <option value="">Seleccionar proveedor</option>
-              {suppliers.map((item) => <option key={item.id} value={item.id}>{item.razon_social || item.name} {item.ruc ? `- ${item.ruc}` : ''}</option>)}
+              {suppliers.map((item) => <option key={item.id} value={item.id}>{organizationIdentity(item)}</option>)}
             </select>
           </label>
           <label className="text-sm">Nro. comprobante<input className="mt-1 w-full rounded border px-3 py-2" value={invoice.receipt_number} onChange={(e) => setInvoice({ ...invoice, receipt_number: e.target.value })}/></label>

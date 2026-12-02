@@ -1,5 +1,6 @@
 ﻿// server/src/routes/operationExpenseInvoices.js
 import { Router } from 'express';
+import { taxModeFromExpenseItems } from '../services/operationExpenseTax.js';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
@@ -711,18 +712,11 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
       gravado10 = Number(t.gravado10.toFixed(2));
       gravado5 = Number(t.gravado5.toFixed(2));
       const exento = Number(t.exento.toFixed(2));
-      const taxBucketCount = [gravado10, gravado5, exento].filter((value) => value > 0).length;
-      taxMode =
-        taxBucketCount > 1
-          ? 'mixto'
-          : gravado10
-          ? 'solo10'
-          : gravado5
-          ? 'solo5'
-          : 'mixto';
+      taxMode = taxModeFromExpenseItems({ gravado10, gravado5, exento });
       iva10 = gravado10 ? gravado10 / 11 : 0;
       iva5 = gravado5 ? gravado5 / 21 : 0;
       payload.iva_exempt = exento || 0;
+      payload.iva_no_taxed = 0;
     } else {
       if (taxMode === 'solo10') {
         gravado10 = totalNum;
@@ -732,6 +726,11 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
         gravado10 = 0;
         gravado5 = totalNum;
         iva5 = totalNum / 21;
+      } else if (taxMode === 'exento') {
+        gravado10 = 0;
+        gravado5 = 0;
+        payload.iva_exempt = totalNum;
+        payload.iva_no_taxed = 0;
       } else if (taxMode === 'mixto') {
         if (!gravado10 && !gravado5) {
           return res.status(400).json({ error: 'Debe indicar gravado 10% o 5% para mixto' });
@@ -880,9 +879,11 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
       'notes',
     ];
 
+    const requestedTaxMode = String(patch.tax_mode ?? current.tax_mode ?? '').toLowerCase();
     const sets = [];
     const params = [];
     fields.forEach((f) => {
+      if (requestedTaxMode === 'exento' && ['gravado_10', 'gravado_5', 'iva_exempt', 'iva_no_taxed'].includes(f)) return;
       if (patch[f] !== undefined) {
         sets.push(`${f} = ?`);
         params.push(patch[f]);
@@ -909,18 +910,10 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
       gravado10 = Number(t.gravado10.toFixed(2));
       gravado5 = Number(t.gravado5.toFixed(2));
       const exento = Number(t.exento.toFixed(2)) || 0;
-      const taxBucketCount = [gravado10, gravado5, exento].filter((value) => value > 0).length;
-      taxMode =
-        taxBucketCount > 1
-          ? 'mixto'
-          : gravado10
-          ? 'solo10'
-          : gravado5
-          ? 'solo5'
-          : 'mixto';
+      taxMode = taxModeFromExpenseItems({ gravado10, gravado5, exento });
       iva10 = gravado10 ? gravado10 / 11 : 0;
       iva5 = gravado5 ? gravado5 / 21 : 0;
-      sets.push('amount_total = ?', 'tax_mode = ?', 'gravado_10 = ?', 'gravado_5 = ?', 'iva_exempt = ?');
+      sets.push('amount_total = ?', 'tax_mode = ?', 'gravado_10 = ?', 'gravado_5 = ?', 'iva_exempt = ?', 'iva_no_taxed = 0');
       params.push(totalNum, taxMode, gravado10, gravado5, exento);
     } else if (taxMode) {
       if (taxMode === 'solo10') {
@@ -931,6 +924,11 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
         gravado10 = 0;
         gravado5 = totalNum;
         iva5 = totalNum / 21;
+      } else if (taxMode === 'exento') {
+        gravado10 = 0;
+        gravado5 = 0;
+        sets.push('gravado_10 = 0', 'gravado_5 = 0', 'iva_exempt = ?', 'iva_no_taxed = 0');
+        params.push(totalNum);
       } else if (taxMode === 'mixto') {
         iva10 = gravado10 ? gravado10 / 11 : 0;
         iva5 = gravado5 ? gravado5 / 21 : 0;

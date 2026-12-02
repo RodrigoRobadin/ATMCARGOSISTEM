@@ -1,6 +1,7 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../api';
 import CustomerBatchReceiptModal from '../components/CustomerBatchReceiptModal.jsx';
+import { organizationIdentity } from '../utils/organizationIdentity.js';
 
 const STATUS_TABS = [
   { value: 'por_cobrar', label: 'Por cobrar' },
@@ -88,6 +89,7 @@ function downloadCsv(rows, filename) {
 }
 
 export default function AccountStatement() {
+  const initialParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const [data, setData] = useState({
     totals: {},
     clients: [],
@@ -97,13 +99,17 @@ export default function AccountStatement() {
   const [filters, setFilters] = useState({
     client_q: '',
     search: '',
-    status: 'por_cobrar',
+    status: initialParams.get('status') || 'por_cobrar',
     currency_code: 'todas',
     from_date: '',
     to_date: '',
     due_from: '',
     due_to: '',
+    organization_id: initialParams.get('organization_id') || '',
+    org_branch_id: initialParams.get('org_branch_id') || '',
   });
+  const [organizations, setOrganizations] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [selectedClientKey, setSelectedClientKey] = useState('');
   const [clientDrawerOpen, setClientDrawerOpen] = useState(false);
   const [selectedReceiptIds, setSelectedReceiptIds] = useState([]);
@@ -134,6 +140,19 @@ export default function AccountStatement() {
   const htmlRef = useRef(null);
 
   useEffect(() => {
+    api.get('/organizations').then(({ data }) => setOrganizations(Array.isArray(data) ? data : [])).catch(() => setOrganizations([]));
+  }, []);
+
+  useEffect(() => {
+    if (!filters.organization_id) { setBranches([]); return; }
+    let live = true;
+    api.get(`/organizations/${filters.organization_id}/branches`)
+      .then(({ data }) => { if (live) setBranches(Array.isArray(data) ? data : []); })
+      .catch(() => { if (live) setBranches([]); });
+    return () => { live = false; };
+  }, [filters.organization_id]);
+
+  useEffect(() => {
     let alive = true;
     async function load() {
       setLoading(true);
@@ -148,6 +167,8 @@ export default function AccountStatement() {
           to_date: filters.to_date || undefined,
           due_from: filters.due_from || undefined,
           due_to: filters.due_to || undefined,
+          organization_id: filters.organization_id || undefined,
+          org_branch_id: filters.org_branch_id || undefined,
         };
         const { data: response } = await api.get('/invoices/customer-statement', { params });
         if (!alive) return;
@@ -300,6 +321,8 @@ export default function AccountStatement() {
       to_date: '',
       due_from: '',
       due_to: '',
+      organization_id: '',
+      org_branch_id: '',
     });
     setSelectedClientKey('');
     setSelectedReceiptIds([]);
@@ -417,13 +440,15 @@ export default function AccountStatement() {
 
   function exportDocumentsCsv(rows, filename) {
     const lines = [
-      ['Cliente', 'RUC', 'Factura', 'Operacion', 'Emision', 'Vencimiento', 'Moneda', 'Total', 'NC', 'Cobrado', 'Saldo', 'Estado', 'Dias mora']
+      ['Cliente', 'RUC', 'Sucursal', 'Punto sucursal', 'Factura', 'Operacion', 'Emision', 'Vencimiento', 'Moneda', 'Total', 'NC', 'Cobrado', 'Saldo', 'Estado', 'Dias mora']
         .map(csvEscape)
         .join(';'),
       ...rows.map((row) =>
         [
           row.customer_name,
           row.customer_ruc,
+          row.branch_name || 'Sin sucursal asignada',
+          row.branch_expedition_point || '',
           row.invoice_number,
           row.operation_reference,
           fmtDate(row.issue_date),
@@ -445,6 +470,7 @@ export default function AccountStatement() {
     const body = rows.map((row) => `
       <tr>
         <td>${row.invoice_number || ''}</td>
+        <td>${row.branch_name || 'Sin sucursal asignada'}</td>
         <td>${fmtDate(row.issue_date)}</td>
         <td>${fmtDate(row.due_date)}</td>
         <td>${row.operation_reference || ''}</td>
@@ -462,6 +488,7 @@ export default function AccountStatement() {
         <thead style="background:#f1f5f9;">
           <tr>
             <th align="left">Factura</th>
+            <th align="left">Sucursal</th>
             <th align="left">Emision</th>
             <th align="left">Vencimiento</th>
             <th align="left">Operacion</th>
@@ -488,6 +515,7 @@ export default function AccountStatement() {
       const params = {
         client_q: selectedClient?.organization_id ? undefined : (selectedClient?.customer_name || filters.client_q || undefined),
         organization_id: selectedClient?.organization_id || undefined,
+        org_branch_id: filters.org_branch_id || undefined,
         search: filters.search || undefined,
         status: filters.status || 'por_cobrar',
         currency_code: filters.currency_code || 'todas',
@@ -611,6 +639,27 @@ export default function AccountStatement() {
           ))}
         </div>
         <div className="grid gap-3 md:grid-cols-6">
+          <div>
+            <label className="text-xs text-slate-500" htmlFor="statement-organization">Organización</label>
+            <select id="statement-organization" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={filters.organization_id}
+              onChange={(event) => {
+                setFilters((prev) => ({ ...prev, organization_id: event.target.value, org_branch_id: '' }));
+                setSelectedClientKey('');
+              }}>
+              <option value="">Todas</option>
+              {organizations.map((org) => <option key={org.id} value={org.id}>{organizationIdentity(org)}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-slate-500" htmlFor="statement-branch">Sucursal</label>
+            <select id="statement-branch" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={filters.org_branch_id}
+              disabled={!filters.organization_id}
+              onChange={(event) => setFilter('org_branch_id', event.target.value)}>
+              <option value="">Todas</option>
+              <option value="unassigned">Sin sucursal asignada</option>
+              {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name || branch.address}{branch.expedition_point ? ` · ${branch.expedition_point}` : ''}</option>)}
+            </select>
+          </div>
           <div>
             <label className="text-xs text-slate-500">Cliente</label>
             <input
@@ -771,6 +820,7 @@ export default function AccountStatement() {
                         <td className="px-3 py-2">
                           <div>{row.customer_name || '-'}</div>
                           <div className="text-xs text-slate-500">{row.customer_ruc || '-'}</div>
+                          <div className="text-xs text-emerald-700">{row.branch_name || 'Sin sucursal asignada'}{row.branch_expedition_point ? ` · ${row.branch_expedition_point}` : ''}</div>
                         </td>
                         <td className="px-3 py-2">
                           {row.deal_id ? (
@@ -836,7 +886,7 @@ export default function AccountStatement() {
                         <td className="px-3 py-2">{fmtDate(row.date)}</td>
                         <td className="px-3 py-2">{MOVEMENT_LABELS[row.source_type] || row.source_type}</td>
                         <td className="px-3 py-2">{row.document_number || '-'}</td>
-                        <td className="px-3 py-2">{row.customer_name || '-'}</td>
+                        <td className="px-3 py-2">{row.customer_name || '-'}<div className="text-xs text-slate-500">{row.branch_name || 'Sin sucursal asignada'}</div></td>
                         <td className="px-3 py-2">{row.reference || '-'}</td>
                         <td className="px-3 py-2 text-right">{Number(row.debit || 0) ? fmtMoney(row.debit, row.currency_code) : '-'}</td>
                         <td className="px-3 py-2 text-right">{Number(row.credit || 0) ? fmtMoney(row.credit, row.currency_code) : '-'}</td>

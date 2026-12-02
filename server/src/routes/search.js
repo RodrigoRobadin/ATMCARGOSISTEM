@@ -29,6 +29,9 @@ router.get('/', requireAuth, async (req, res) => {
     return res.json({
       people: [],
       organizations: [],
+      branches: [],
+      equipment: [],
+      invoices: [],
       activities: [],
       deals: [],
       files: [],
@@ -42,7 +45,7 @@ router.get('/', requireAuth, async (req, res) => {
   const warnings = [];
 
   try {
-    const [people, organizations, activities, deals, serviceDeals, files, prospects, products] = await Promise.all([
+    const [people, organizations, activities, deals, serviceDeals, files, prospects, products, branches, equipment, invoices] = await Promise.all([
       safeQuery(
         'Personas',
         `SELECT c.id, c.name, c.email, c.phone, c.title, c.label,
@@ -188,12 +191,11 @@ router.get('/', requireAuth, async (req, res) => {
         warnings
       ),
       safeQuery(
-        'Productos',
+        'Productos y servicios',
         `SELECT id, sku, name, brand, category, description, unit,
                 currency, price, active, created_at, updated_at
            FROM catalog_items
-          WHERE type = 'PRODUCTO'
-            AND active = 1
+          WHERE active = 1
             AND (sku LIKE ? OR name LIKE ? OR brand LIKE ?
                  OR category LIKE ? OR description LIKE ?)
           ORDER BY active DESC, id DESC
@@ -201,6 +203,35 @@ router.get('/', requireAuth, async (req, res) => {
         [like, like, like, like, like, RESULT_LIMIT],
         warnings
       ),
+      safeQuery('Sucursales',
+        `SELECT b.id, b.org_id, b.name, b.address, b.city, b.expedition_point,
+                o.name AS org_name, o.razon_social, o.ruc
+           FROM org_branches b JOIN organizations o ON o.id = b.org_id
+          WHERE o.deleted_at IS NULL AND (b.name LIKE ? OR b.address LIKE ? OR b.city LIKE ?
+             OR b.expedition_point LIKE ? OR o.name LIKE ? OR o.razon_social LIKE ? OR o.ruc LIKE ?
+             OR EXISTS (SELECT 1 FROM org_branch_contacts bc JOIN contacts c ON c.id = bc.contact_id
+                         WHERE bc.branch_id = b.id AND c.deleted_at IS NULL
+                           AND (c.name LIKE ? OR c.email LIKE ? OR c.phone LIKE ?)))
+          ORDER BY b.id DESC LIMIT ?`, Array(10).fill(like).concat(RESULT_LIMIT), warnings),
+      safeQuery('Equipos',
+        `SELECT d.id, d.org_id, d.org_branch_id, d.placa_id, d.ref_int, d.nro_serie,
+                d.nombre, d.sector, d.marca, d.modelo, o.name AS org_name, b.name AS branch_name
+           FROM client_doors d LEFT JOIN organizations o ON o.id = d.org_id
+           LEFT JOIN org_branches b ON b.id = d.org_branch_id
+          WHERE d.placa_id LIKE ? OR d.ref_int LIKE ? OR d.nro_serie LIKE ? OR d.nombre LIKE ?
+             OR d.sector LIKE ? OR d.marca LIKE ? OR d.modelo LIKE ? OR o.name LIKE ? OR b.name LIKE ?
+          ORDER BY d.id DESC LIMIT ?`, Array(9).fill(like).concat(RESULT_LIMIT), warnings),
+      safeQuery('Facturas',
+        `SELECT i.id, i.invoice_number, i.status, i.currency_code, i.total_amount,
+                o.name AS org_name, b.name AS branch_name, d.reference AS deal_reference,
+                sc.reference AS service_reference
+           FROM invoices i LEFT JOIN organizations o ON o.id = i.organization_id
+           LEFT JOIN org_branches b ON b.id = i.org_branch_id
+           LEFT JOIN deals d ON d.id = i.deal_id
+           LEFT JOIN service_cases sc ON sc.id = i.service_case_id
+          WHERE i.invoice_number LIKE ? OR o.name LIKE ? OR o.razon_social LIKE ?
+             OR b.name LIKE ? OR d.reference LIKE ? OR sc.reference LIKE ?
+          ORDER BY i.id DESC LIMIT ?`, Array(6).fill(like).concat(RESULT_LIMIT), warnings),
     ]);
 
     let dealsWithStatuses = deals;
@@ -237,6 +268,9 @@ router.get('/', requireAuth, async (req, res) => {
     return res.json({
       people,
       organizations,
+      branches,
+      equipment,
+      invoices,
       activities,
       deals: [...dealsWithStatuses, ...serviceDeals]
         .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
