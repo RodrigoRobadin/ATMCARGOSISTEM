@@ -8,7 +8,7 @@ import ServiceSheet from "./ServiceSheet.jsx";
 import DoorTechnicalPanel from "./DoorTechnicalPanel.jsx";
 import { isRpDoor } from "./doorTechnicalModel.js";
 import { MarkDealNotClosedModal } from "../../components/DealCommercialOutcomeControls.jsx";
-import { organizationIdentity } from "../../utils/organizationIdentity.js";
+import { organizationIdentity, organizationNames } from "../../utils/organizationIdentity.js";
 
 const emptyDoor = {
   org_id: "",
@@ -831,7 +831,7 @@ export default function ServiceModule() {
                               >
                                 {c.title || c.reference || `#${c.id}`}
                               </div>
-                              <div className="atm-card-client text-xs text-slate-600 truncate" title={[c.org_name, c.placa_id].filter(Boolean).join(' · ')}>{c.org_name || "-"}</div>
+                              <div className="atm-card-client text-xs text-slate-600 truncate" title={[organizationNames(c), c.placa_id].filter(Boolean).join(' · ')}>{organizationNames(c) || "-"}</div>
                               {c.reference && <div className="text-[11px] text-slate-500 mt-1">{c.reference}</div>}
                               {c.door_count <= 1 && c.placa_id && <div className="text-[11px] text-slate-500 truncate" title={c.placa_id}>Equipo: {c.placa_id}</div>}
                               <div className="flex items-center gap-2 flex-wrap mt-2">

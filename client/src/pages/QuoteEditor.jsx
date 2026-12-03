@@ -8,6 +8,7 @@ import OperationExpenseInvoices from "../components/OperationExpenseInvoices.jsx
 import CommissionPanel from "../components/CommissionPanel.jsx";
 import SupplierQuoteImport from "../components/SupplierQuoteImport.jsx";
 import { formatLocaleNumber, parseLocaleNumber } from "../utils/localeNumber.js";
+import { organizationNames } from "../utils/organizationIdentity.js";
 
 function quoteRevisionSelectionStorageKey({ dealId = null, serviceCaseId = null } = {}) {
   if (Number.isFinite(Number(serviceCaseId)) && Number(serviceCaseId) > 0) {
@@ -224,6 +225,7 @@ export default function QuoteEditor({
   const quoteBase = quoteBaseOverride || (isService ? "/service/quotes" : "/quotes");
 
   const [quoteId, setQuoteId] = useState(null);
+  const [serviceContactName, setServiceContactName] = useState("");
   const [dealAdvisorUserId, setDealAdvisorUserId] = useState(null);
 
   const [inputs, setInputs] = useState(() => ({
@@ -443,10 +445,12 @@ export default function QuoteEditor({
 
   function applyLoadedData(data, dealData = null, serviceCaseData = null) {
     setQuoteId(data?.id ?? null);
+    setServiceContactName(serviceCaseData?.contact_name || data?.inputs?.contact_name || "");
     if (data?.deal_id != null) setDealId(data.deal_id);
     if (data?.service_case_id != null) setServiceCaseId(data.service_case_id);
 
     const ctx = serviceCaseData || dealData || null;
+    const serviceClientName = organizationNames(serviceCaseData);
     if (dealData?.advisor_user_id != null) setDealAdvisorUserId(Number(dealData.advisor_user_id));
     if (ctx?.org_id) setOrgId(ctx.org_id);
     if (ctx?.org_budget_status) setBudgetStatus(ctx.org_budget_status);
@@ -483,6 +487,7 @@ export default function QuoteEditor({
           prev.org_branch_id ??
           null,
         client_name:
+          (isService && serviceClientName) ||
           (loadedInputs.client_name || "").trim() ||
           (serviceCaseData?.org_name || dealData?.org_name || "").trim() ||
           prev.client_name,
@@ -1270,6 +1275,17 @@ export default function QuoteEditor({
             readOnly
           />
         </div>
+
+        {isService && (
+          <div className="lg:col-span-2">
+            <label className="text-xs text-slate-500">Contacto</label>
+            <input
+              className="w-full mt-1 border rounded-lg px-3 py-2 bg-slate-100 text-slate-500 cursor-not-allowed"
+              value={serviceContactName}
+              readOnly
+            />
+          </div>
+        )}
 
         <div>
           <label className="text-xs text-slate-500">Ref</label>

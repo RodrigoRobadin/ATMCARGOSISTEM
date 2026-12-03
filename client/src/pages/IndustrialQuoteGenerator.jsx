@@ -11,6 +11,7 @@ import { RichTextContent, RichTextDialogField } from '../components/RichTextEdit
 import QuoteEmailModal from '../components/QuoteEmailModal.jsx';
 import { htmlToPlainText, sanitizeRichTextHtml } from '../utils/richText';
 import { reconcileIndustrialItemField } from '../utils/industrialItemIdentity.js';
+import { organizationNames } from '../utils/organizationIdentity.js';
 
 import useParamOptions from '../hooks/useParamOptions';
 
@@ -814,10 +815,10 @@ export default function QuoteGenerator(){
   const additionIdFromQuery = Number(searchParams.get('additionId') || searchParams.get('serviceQuoteAdditionId') || '');
   const serviceQuoteAdditionId = Number.isFinite(additionIdFromQuery) && additionIdFromQuery > 0 ? additionIdFromQuery : null;
   const isEmbed = searchParams.get('embed') === '1';
-  const serviceCaseIdFromQuery = Number(searchParams.get('serviceCaseId') || searchParams.get('caseId') || '');
-  const serviceCaseId = Number.isFinite(serviceCaseIdFromQuery) ? serviceCaseIdFromQuery : Number(serviceCaseIdParam || 0);
+  const serviceCaseIdFromQuery = Number(searchParams.get('serviceCaseId') || searchParams.get('caseId') || 0);
+  const serviceCaseId = serviceCaseIdFromQuery > 0 ? serviceCaseIdFromQuery : Number(serviceCaseIdParam || 0);
   const isServicePath = location.pathname.startsWith('/service/');
-  const isService = isServicePath || (Number.isFinite(serviceCaseIdFromQuery) && serviceCaseIdFromQuery > 0);
+  const isService = isServicePath || serviceCaseIdFromQuery > 0;
   const baseId = isService ? serviceCaseId : id;
   const revisionId = useMemo(() => {
     if (serviceQuoteAdditionId) return null;
@@ -855,7 +856,7 @@ export default function QuoteGenerator(){
 
   const [contacto, setContacto] = useState('');
 
-  const [fecha, setFecha] = useState(isService ? todayInParaguayIso() : '');
+  const [fecha, setFecha] = useState('');
 
   const [ref, setRef] = useState('');
 
@@ -1207,6 +1208,7 @@ CORDIALES SALUDOS`,
             id: caseData?.id,
             reference: serviceQuoteAdditionId ? (qInputs.ref_code || caseData?.reference) : caseData?.reference,
             org_name: caseData?.org_name,
+            org_razon_social: caseData?.org_razon_social,
             contact_name: caseData?.contact_name || "",
             contact_email: caseData?.contact_email || qInputs?.contact_email || "",
             org_email: caseData?.org_email || qInputs?.org_email || qInputs?.email || "",
@@ -1260,8 +1262,8 @@ CORDIALES SALUDOS`,
         // Cabecera simple
         if (isService) {
           const caseData = detail?.case || detail?.data || detail;
-          setCliente(caseData?.org_name || '');
-          setContacto(caseData?.contact_name || '');
+          setCliente(organizationNames(caseData));
+          setContacto(caseData?.contact_name || qInputs.contact_name || '');
           setRef(caseData?.reference || '');
         } else {
           setCliente(detail.deal?.org_name || '');
@@ -1269,7 +1271,7 @@ CORDIALES SALUDOS`,
           setRef(detail.deal?.reference || '');
         }
         setFecha(isService
-          ? normalizeQuoteDate(pick(merged, ['cf:fecha_presupuesto', 'cf:fecha', 'hdr:fecha'], 'Fecha del presupuesto') || todayInParaguayIso())
+          ? normalizeQuoteDate(pick(merged, ['cf:fecha_presupuesto', 'cf:fecha', 'hdr:fecha'], 'Fecha del presupuesto') || quoteRes?.data?.meta?.created_at || quoteRes?.data?.created_at || todayInParaguayIso())
           : commercialDatesRes.data.quoted_on ? normalizeQuoteDate(commercialDatesRes.data.quoted_on) : '');
 
 
@@ -2232,13 +2234,15 @@ CORDIALES SALUDOS`,
     creditTerm: terminos.plazoCredito || '-',
     paymentMethod: terminos.formaPago || '-',
     offerValidity: terminos.validez || '-',
-    comment: formalComment || '-',
+    comment: (isService ? observaciones : formalComment) || '-',
+    commentSectionKey: isService ? 'observaciones' : 'observaciones_producto',
     items: displayItems,
     currencyCode: opCurrency || 'USD',
     currencyLabel,
     totalCurrency,
     totalCurrencyDecimals,
-    observations: observaciones,
+    observations: isService ? formalComment : observaciones,
+    observationsSectionKey: isService ? 'observaciones_producto' : 'observaciones',
     installationType: tagsToText(tipoInstalacionTags),
     paymentCondition: tagsToText(condicionPagoTags),
     deliveryType: formalDeliveryType,
@@ -2909,12 +2913,6 @@ Quedamos atentos a sus comentarios.`;
           >
             {saving ? 'Guardando...' : serviceQuoteAdditionId ? 'Guardar presupuesto adicional' : 'Guardar en Operacion'}
           </button>
-          {isService && <button onClick={downloadPdf} className="px-3 py-2 rounded bg-black text-white">
-            Descargar PDF
-          </button>}
-          {isService && <button onClick={() => exportFormalPdf('open')} className="px-3 py-2 rounded bg-slate-800 text-white">
-            Ver PDF formal
-          </button>}
           <button onClick={() => exportFormalPdf('download')} className="px-3 py-2 rounded border border-slate-300 bg-white text-slate-800">
             Descargar PDF formal
           </button>
@@ -2928,7 +2926,7 @@ Quedamos atentos a sus comentarios.`;
             Enviar presupuesto
           </button>
 
-          <Link to={`/operations/${id}`} className="px-3 py-2 rounded bg-slate-200 hover:bg-slate-300">
+          <Link to={isService ? `/service/cases/${baseId}` : `/operations/${baseId}`} className="px-3 py-2 rounded bg-slate-200 hover:bg-slate-300">
             ← Volver a la operacion
           </Link>
         </div>
@@ -3015,142 +3013,6 @@ Quedamos atentos a sus comentarios.`;
           </div>
 
         </div>
-
-
-
-        {/* Operación */}
-
-        {isService && <div className="bg-white rounded-xl border p-3 space-y-2">
-
-          <div className="text-sm font-semibold">Operación</div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-sm">
-
-            <label className="block">Tipo de Operación
-
-              <input value={tipoOperacion} onChange={e=>setTipoOperacion(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Tipo de Transporte
-
-              <input value={tipoTransporte} onChange={e=>setTipoTransporte(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Tipo de Envío
-
-              <input value={tipoEnvio} onChange={e=>setTipoEnvio(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
-
-            <label className="block">País Origen
-
-              <input value={paisOrigen} onChange={e=>setPaisOrigen(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">País Destino
-
-              <input value={paisDestino} onChange={e=>setPaisDestino(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Ciudad Origen
-
-              <input value={ciudadOrigen} onChange={e=>setCiudadOrigen(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Ciudad Destino
-
-              <input value={ciudadDestino} onChange={e=>setCiudadDestino(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Aeropuerto / Puerto Origen
-
-              <input value={aeropuertoOrigen} onChange={e=>setAeropuertoOrigen(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Aeropuerto / Puerto Destino
-
-              <input value={aeropuertoDestino} onChange={e=>setAeropuertoDestino(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-          </div>
-
-        </div>}
-
-
-
-        {/* Medidas */}
-
-        {isService && <div className="bg-white rounded-xl border p-3 space-y-2">
-
-          <div className="text-sm font-semibold">Medidas y mercancía</div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-sm">
-
-            <label className="block">Volumen (m³)
-
-              <input value={volumenM3} onChange={e=>setVolumenM3(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Peso bruto (kg)
-
-              <input value={pesoBrutoKg} onChange={e=>setPesoBrutoKg(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Mercadería
-
-              <input value={mercaderia} onChange={e=>setMercaderia(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-          </div>
-
-        </div>}
-
-
-
-        {/* Seguro */}
-
-        {isService && <div className="bg-white rounded-xl border p-3 space-y-2">
-
-          <div className="text-sm font-semibold">Seguro</div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-sm">
-
-            <label className="block">Tipo de seguro
-
-              <input value={seguroTipo} onChange={e=>setSeguroTipo(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Monto asegurado (USD)
-
-              <input value={montoAsegurado} onChange={e=>setMontoAsegurado(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-            <label className="block">Aseguradora
-
-              <input value={aseguradora} onChange={e=>setAseguradora(e.target.value)} className="w-full border rounded px-2 py-1" />
-
-            </label>
-
-          </div>
-
-        </div>}
 
 
 
@@ -3855,7 +3717,7 @@ Quedamos atentos a sus comentarios.`;
 
               <div className="uppercase font-bold text-white px-3 py-2 rounded-t" style={{ backgroundColor: BRAND_BLUE, ...templateHeadingStyle(richConditionSections, 'observaciones_producto') }}>
 
-                Observaciones de producto
+                {isService ? 'Observaciones' : 'Observaciones de producto'}
 
               </div>
 
@@ -3875,7 +3737,7 @@ Quedamos atentos a sus comentarios.`;
 
           {/* Observaciones */}
 
-          {observaciones && (
+          {!isService && observaciones && (
 
             <div className="px-4 mt-4 avoid-break">
 
@@ -4479,12 +4341,14 @@ function FormalQuoteDocument({
   paymentMethod,
   offerValidity,
   comment,
+  commentSectionKey = 'observaciones_producto',
   items = [],
   currencyCode = 'USD',
   currencyLabel = 'USD',
   totalCurrency = 0,
   totalCurrencyDecimals = 0,
   observations,
+  observationsSectionKey = 'observaciones',
   installationType,
   paymentCondition,
   deliveryType,
@@ -4538,7 +4402,7 @@ function FormalQuoteDocument({
             </div>
             <div className="formal-conditions-row" style={{ gridColumn: '1 / span 2' }}>
               <div className="formal-conditions-label">Comentario:</div>
-              <div>{formattedTemplateSection(richConditionSections, 'observaciones_producto', comment, comment)}</div>
+              <div>{formattedTemplateSection(richConditionSections, commentSectionKey, comment, comment)}</div>
             </div>
           </div>
         </div>
@@ -4594,8 +4458,8 @@ function FormalQuoteDocument({
 
         {String(observations || '').trim() ? (
           <div className="formal-block" style={{ marginTop: '4mm' }}>
-            <h3 style={templateHeadingStyle(richConditionSections, 'observaciones')}>Observaciones</h3>
-            {formattedTemplateSection(richConditionSections, 'observaciones', observations, <FormalLines text={observations} />)}
+            <h3 style={templateHeadingStyle(richConditionSections, observationsSectionKey)}>Observaciones</h3>
+            {formattedTemplateSection(richConditionSections, observationsSectionKey, observations, <FormalLines text={observations} />)}
           </div>
         ) : null}
 

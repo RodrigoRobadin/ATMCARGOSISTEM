@@ -1010,6 +1010,7 @@ async function getServiceQuoteById(quoteId) {
       revision: row.revision,
       client_name: row.client_name,
       status: row.status,
+      created_at: row.created_at,
       updated_at: row.updated_at,
     },
   };
@@ -1618,7 +1619,8 @@ router.get('/cases', requireAuth, requireAnyRole('admin', 'service'), async (req
   if (!['active', 'lost'].includes(outcome)) return res.status(400).json({ error: 'Filtro comercial invalido' });
   const [rows] = await pool.query(
     `SELECT sc.*, d.placa_id, d.marca, d.modelo, d.fecha_ultimo_mantenimiento,
-            o.name AS org_name, s.name AS stage_name, au.name AS assigned_to_name,
+            o.name AS org_name, o.razon_social AS org_razon_social,
+            s.name AS stage_name, au.name AS assigned_to_name,
             ob.name AS org_branch_name, ob.address AS org_branch_address, ob.city AS org_branch_city,
             sq.computed_json AS last_quote_computed,
             sq.inputs_json AS last_quote_inputs,
@@ -2336,7 +2338,9 @@ router.get('/cases/:id', requireAuth, requireAnyRole('admin', 'service'), async 
   const id = Number(req.params.id || 0);
   if (!id) return res.status(400).json({ error: 'id invalido' });
   const [[row]] = await pool.query(
-    `SELECT sc.*, o.name AS org_name, o.ruc AS org_ruc, o.email AS org_email, o.phone AS org_phone,
+    `SELECT sc.*, o.name AS org_name, o.razon_social AS org_razon_social,
+            o.ruc AS org_ruc, o.email AS org_email, o.phone AS org_phone,
+            ct.name AS contact_name, ct.email AS contact_email,
             d.placa_id, d.nombre, d.sector, d.marca, d.modelo, d.dimensiones,
             d.fecha_instalacion, d.fecha_ultimo_mantenimiento,
             s.name AS stage_name,
@@ -2345,6 +2349,16 @@ router.get('/cases/:id', requireAuth, requireAnyRole('admin', 'service'), async 
        FROM service_cases sc
        LEFT JOIN organizations o ON o.id = sc.org_id
        LEFT JOIN org_branches ob ON ob.id = sc.org_branch_id
+       LEFT JOIN contacts ct ON ct.id = COALESCE(
+         (SELECT bc.contact_id FROM org_branch_contacts bc
+           JOIN contacts branch_contact ON branch_contact.id = bc.contact_id
+          WHERE bc.branch_id = sc.org_branch_id AND branch_contact.org_id = sc.org_id
+            AND branch_contact.deleted_at IS NULL
+          ORDER BY bc.contact_id LIMIT 1),
+         (SELECT org_contact.id FROM contacts org_contact
+          WHERE org_contact.org_id = sc.org_id AND org_contact.deleted_at IS NULL
+          ORDER BY org_contact.id LIMIT 1)
+       )
        LEFT JOIN client_doors d ON d.id = sc.door_id
        LEFT JOIN service_stages s ON s.id = sc.stage_id
        LEFT JOIN (
@@ -2567,6 +2581,7 @@ router.get('/cases/:caseId/quote', requireAuth, requireAnyRole('admin', 'service
           revision: row.revision,
           client_name: row.client_name,
           status: row.status,
+          created_at: rev?.created_at || row.created_at,
           updated_at: row.updated_at,
         },
       });
@@ -2617,7 +2632,7 @@ router.get('/cases/:caseId/quote', requireAuth, requireAnyRole('admin', 'service
       inputs,
       document_snapshot,
       computed,
-      meta: { ref_code: inputs.ref_code, client_name: inputs.client_name, status: 'draft' },
+      meta: { ref_code: inputs.ref_code, client_name: inputs.client_name, status: 'draft', created_at: new Date() },
     });
   } catch (e) {
     console.error('[service][quote] error:', e);
@@ -2745,6 +2760,7 @@ router.get('/additional-quotes/:id', requireAuth, requireAnyRole('admin', 'servi
       meta: {
         name: row.name,
         status: row.status,
+        created_at: row.created_at,
         updated_at: row.updated_at,
       },
     });

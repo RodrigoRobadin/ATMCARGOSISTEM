@@ -8,6 +8,7 @@ import InvoiceCreateModal from "../../components/InvoiceCreateModal.jsx";
 import OperationExpenseInvoices from "../../components/OperationExpenseInvoices.jsx";
 import AdminOpsPanel from "../../components/op-details/AdminOpsPanel.jsx";
 import { attachServiceCaseToAssistant } from "../../utils/assistantContext";
+import { organizationNames } from "../../utils/organizationIdentity.js";
 import ServiceCaseFollowup from "./ServiceCaseFollowup.jsx";
 import ReopenServiceCaseModal from "./ReopenServiceCaseModal.jsx";
 import { MarkDealNotClosedModal } from "../../components/DealCommercialOutcomeControls.jsx";
@@ -819,7 +820,7 @@ export default function ServiceCaseDetail() {
           <h1 className="text-xl font-semibold">Servicio {data.reference || `#${data.id}`}{data.title ? ` - ${data.title}` : ""}</h1>
           {data.commercial_outcome === "lost" && <span className="mt-1 inline-block rounded bg-red-100 px-2 py-1 text-xs font-semibold text-red-800">No cerrada</span>}
           <div className="text-sm text-slate-500">
-            {data.org_name || ""} {data.org_ruc ? `? ${data.org_ruc}` : ""}
+            {organizationNames(data)} {data.org_ruc ? ` · ${data.org_ruc}` : ""}
           </div>
         </div>
         <div className="flex gap-2">
@@ -852,7 +853,7 @@ export default function ServiceCaseDetail() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <div className="text-xs text-slate-500">Cliente</div>
-                    <div>{data.org_name || "-"}</div>
+                    <div>{organizationNames(data) || "-"}</div>
                   </div>
                   <div>
                     <div className="text-xs text-slate-500">RUC</div>
