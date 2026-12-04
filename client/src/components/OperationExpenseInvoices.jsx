@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import SupplierCreditNotesModal from "./SupplierCreditNotesModal.jsx";
 import { unifiedPaymentOrderUrl } from "../utils/paymentOrderNavigation.js";
+import { installationLineForInvoice } from "../utils/operationExpenseInstallation.js";
 import {
   companyBankAccountLabel,
   companyBankAccountValue,
@@ -168,6 +169,8 @@ export default function OperationExpenseInvoices({
   const [providerLoading, setProviderLoading] = useState(false);
 
   const [editingInvoice, setEditingInvoice] = useState(null);
+  const invoiceQuoteId = editingInvoice?.quote_id || quoteId;
+  const invoiceRevisionId = editingInvoice?.quote_revision_id || quoteRevisionId;
   const [form, setForm] = useState({});
   const [entryMode, setEntryMode] = useState("resumen"); // resumen | detalle
   const [items, setItems] = useState([]);
@@ -176,6 +179,8 @@ export default function OperationExpenseInvoices({
   const [expenseControl, setExpenseControl] = useState(null);
   const [expenseControlLoading, setExpenseControlLoading] = useState(false);
   const [expenseControlReady, setExpenseControlReady] = useState(false);
+  const [installationOptions, setInstallationOptions] = useState([]);
+  const [installationOptionsLoading, setInstallationOptionsLoading] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [companyAccounts, setCompanyAccounts] = useState([]);
@@ -358,18 +363,26 @@ export default function OperationExpenseInvoices({
   useEffect(() => {
     if (!operationId || !showList || !showExpenseControl || !expenseControlReady) return;
     const parsedRate = manualExchangeRate === "" ? null : Number(manualExchangeRate || 0);
-    if (parsedRate != null && (!Number.isFinite(parsedRate) || parsedRate < 0)) return;
-    const rate = parsedRate > 0 ? parsedRate : null;
+    if (parsedRate != null && (!Number.isFinite(parsedRate) || parsedRate <= 1)) return;
+    const rate = parsedRate || null;
     const timer = setTimeout(() => {
-      api
-        .put(`/operations/${operationId}/expense-control-settings`, {
+      api.put(`/operations/${operationId}/expense-control-settings`, {
           op_type: operationType,
           exchange_rate: rate,
         })
-        .catch((err) => console.warn("No se pudo guardar TC de control", err?.message));
+        .then(() => api.get(`/operations/${operationId}/expense-control`, { params: {
+          op_type: operationType,
+          cost_sheet_version_number: costSheetVersionNumber || undefined,
+          quote_id: quoteId || undefined,
+          quote_revision_id: quoteRevisionId || undefined,
+          exclude_service_additions: operationType === "service" && !serviceQuoteAdditionId ? 1 : undefined,
+          exchange_rate: rate || undefined,
+        } }))
+        .then(({ data }) => setExpenseControl(data || null))
+        .catch(() => setError("No se pudo actualizar el tipo de cambio del control de costos."));
     }, 500);
     return () => clearTimeout(timer);
-  }, [manualExchangeRate, operationId, operationType, showList, showExpenseControl, expenseControlReady]);
+  }, [manualExchangeRate, operationId, operationType, showList, showExpenseControl, expenseControlReady, costSheetVersionNumber, quoteId, quoteRevisionId, serviceQuoteAdditionId]);
 
   useEffect(() => {
     let active = true;
@@ -444,6 +457,7 @@ export default function OperationExpenseInvoices({
       timbrado_number: "",
       expense_rubro: "SIN CLASIFICAR",
       expense_concept: "",
+      installation_line_no: "",
       tax_mode: "solo10",
       gravado_10: "",
       gravado_5: "",
@@ -475,6 +489,22 @@ export default function OperationExpenseInvoices({
   const [modalOpen, setModalOpen] = useState(false);
 
   useEffect(() => {
+    if (!modalOpen || !operationId || operationType !== "deal") return;
+    let active = true;
+    setInstallationOptionsLoading(true);
+    api.get(`/operations/${operationId}/expense-control`, {
+      params: { op_type: operationType, quote_id: invoiceQuoteId || undefined, quote_revision_id: invoiceRevisionId || undefined },
+    }).then(({ data }) => {
+      if (active) setInstallationOptions(data?.budget?.installation_lines || []);
+    }).catch(() => {
+      if (active) setInstallationOptions([]);
+    }).finally(() => {
+      if (active) setInstallationOptionsLoading(false);
+    });
+    return () => { active = false; };
+  }, [modalOpen, operationId, operationType, invoiceQuoteId, invoiceRevisionId]);
+
+  useEffect(() => {
     if (!openNewKey) return;
     resetForm();
     setModalOpen(true);
@@ -499,6 +529,7 @@ export default function OperationExpenseInvoices({
       timbrado_number: inv.timbrado_number || "",
       expense_rubro: inv.expense_rubro || "SIN CLASIFICAR",
       expense_concept: inv.expense_concept || "",
+      installation_line_no: inv.installation_line_no || "",
       tax_mode: inv.tax_mode || "solo10",
       gravado_10: formatCurrencyInput(inv.gravado_10 || "", inv.currency_code || "PYG"),
       gravado_5: formatCurrencyInput(inv.gravado_5 || "", inv.currency_code || "PYG"),
@@ -694,6 +725,10 @@ export default function OperationExpenseInvoices({
       setFormError("El tipo de cambio es obligatorio para moneda extranjera.");
       return;
     }
+    if (form.exchange_rate && (!Number.isFinite(Number(form.exchange_rate)) || Number(form.exchange_rate) <= 1)) {
+      setFormError("El tipo de cambio debe ser mayor a 1 Gs por USD.");
+      return;
+    }
     if (
       String(form.condition_type || "").toUpperCase() === "CREDITO" &&
       !form.due_date
@@ -777,6 +812,8 @@ export default function OperationExpenseInvoices({
         timbrado_number: form.timbrado_number || null,
         expense_rubro: entryMode === "detalle" ? null : form.expense_rubro || "SIN CLASIFICAR",
         expense_concept: form.expense_concept || null,
+        installation_line_no: entryMode === "resumen" && form.expense_rubro === "INSTALACION"
+          ? Number(form.installation_line_no) || null : null,
         tax_mode: entryMode === "detalle" ? null : form.tax_mode || null,
         gravado_10:
           entryMode === "detalle"
@@ -796,10 +833,7 @@ export default function OperationExpenseInvoices({
             ? form.due_date || null
             : null,
         currency_code: form.currency_code || "PYG",
-        exchange_rate:
-          form.currency_code && form.currency_code !== "PYG"
-            ? form.exchange_rate || null
-            : null,
+        exchange_rate: form.exchange_rate || null,
         amount_total: amount_total || null,
         iva_10: computedTax.iva10 || 0,
         iva_5: computedTax.iva5 || 0,
@@ -813,9 +847,9 @@ export default function OperationExpenseInvoices({
         buyer_ruc: form.buyer_ruc || null,
         notes: form.notes || null,
         items: normalizedItems,
-        cost_sheet_version_number: costSheetVersionNumber || undefined,
-        quote_id: quoteId || undefined,
-        quote_revision_id: quoteRevisionId || undefined,
+        cost_sheet_version_number: editingInvoice?.cost_sheet_version_number || costSheetVersionNumber || undefined,
+        quote_id: invoiceQuoteId || undefined,
+        quote_revision_id: invoiceRevisionId || undefined,
         service_quote_addition_id: serviceQuoteAdditionId || undefined,
       };
 
@@ -984,6 +1018,7 @@ export default function OperationExpenseInvoices({
                 manualExchangeRate={manualExchangeRate}
                 onManualExchangeRateChange={setManualExchangeRate}
                 onCreateInvoice={openNewWithDefaults}
+                onEditInvoice={openEdit}
               />
               )}
               {showInvoiceTable && (
@@ -1139,7 +1174,7 @@ export default function OperationExpenseInvoices({
               </button>
               <button
                 className={`px-3 py-1.5 text-sm ${entryMode === "detalle" ? "bg-slate-900 text-white" : "bg-white"}`}
-                onClick={() => setEntryMode("detalle")}
+                onClick={() => { setEntryMode("detalle"); setForm((f) => ({ ...f, installation_line_no: "" })); }}
               >
                 Detalle por ítems
               </button>
@@ -1232,13 +1267,17 @@ export default function OperationExpenseInvoices({
                   <option value="ARS">ARS</option>
                 </select>
               </div>
-              {form.currency_code && form.currency_code !== "PYG" && (
-                <input
-                  className="border rounded px-2 py-1"
-                  placeholder="Tipo de cambio"
-                  value={form.exchange_rate || ""}
-                  onChange={(e) => setForm((f) => ({ ...f, exchange_rate: e.target.value }))}
-                />
+              {(form.currency_code !== "PYG" || (operationType === "deal" && (invoiceQuoteId || invoiceRevisionId))) && (
+                <label className="text-xs text-slate-500">{form.currency_code === "PYG" ? "TC Gs por USD (opcional)" : "Tipo de cambio"}
+                  <input
+                    type="number"
+                    min="1.01"
+                    step="0.01"
+                    className="mt-1 border rounded px-2 py-1 w-full text-sm"
+                    value={form.exchange_rate || ""}
+                    onChange={(e) => setForm((f) => ({ ...f, exchange_rate: e.target.value }))}
+                  />
+                </label>
               )}
             </div>
 
@@ -1326,7 +1365,7 @@ export default function OperationExpenseInvoices({
                   <select
                     className="border rounded px-2 py-1 w-full"
                     value={form.expense_rubro || "SIN CLASIFICAR"}
-                    onChange={(e) => setForm((f) => ({ ...f, expense_rubro: e.target.value }))}
+                    onChange={(e) => setForm((f) => ({ ...f, expense_rubro: e.target.value, installation_line_no: e.target.value === "INSTALACION" ? f.installation_line_no : "" }))}
                   >
                     <option value="SIN CLASIFICAR">Sin clasificar</option>
                     {EXPENSE_RUBROS.map((rubro) => (
@@ -1334,6 +1373,19 @@ export default function OperationExpenseInvoices({
                     ))}
                   </select>
                 </div>
+                {form.expense_rubro === "INSTALACION" && operationType === "deal" && (
+                  <label className="text-xs text-slate-500">Item de instalacion
+                    <select className="mt-1 border rounded px-2 py-1 w-full text-sm" value={form.installation_line_no || ""}
+                      onChange={(e) => setForm((f) => ({ ...f, installation_line_no: e.target.value }))}>
+                      <option value="">Sin asignar</option>
+                      {installationOptions.map((line) => <option key={line.line_no} value={line.line_no}>
+                        {line.line_no}. {line.description || `Instalacion ${line.line_no}`}
+                      </option>)}
+                    </select>
+                    {installationOptionsLoading && <span className="mt-1 block text-slate-500">Cargando items...</span>}
+                    {!installationOptionsLoading && !installationOptions.length && <span className="mt-1 block text-slate-500">No hay items de instalacion en esta cotizacion.</span>}
+                  </label>
+                )}
                 <div>
                   <label className="text-xs text-slate-500">Tipo de IVA</label>
                   <select
@@ -1945,7 +1997,7 @@ function convertToBudgetCurrency(amount, fromCurrency, budgetCurrency, exchangeR
   return null;
 }
 
-function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchangeRateChange, onCreateInvoice }) {
+function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchangeRateChange, onCreateInvoice, onEditInvoice }) {
   const [installationOpen, setInstallationOpen] = useState(false);
   if (loading) {
     return <div className="mb-4 rounded-xl border bg-slate-50 p-4 text-sm text-slate-500">Cargando control de costos...</div>;
@@ -1960,12 +2012,12 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
   const expenseInvoices = Array.isArray(data?.invoices) ? data.invoices : [];
   const conversionRows = expenseInvoices.map((invoice) => {
     const originalCurrency = normalizeCurrencyCode(invoice.currency_code || "PYG");
-    const originalAmount = Number(invoice.amount_total || 0) || 0;
+    const originalAmount = Number(invoice.net_amount ?? invoice.amount_total ?? 0) || 0;
     const convertedAmount = convertToBudgetCurrency(
       originalAmount,
       originalCurrency,
       budgetCurrency,
-      manualExchangeRate
+      Number(invoice.exchange_rate || 0) > 1 ? invoice.exchange_rate : manualExchangeRate
     );
     return {
       id: invoice.id,
@@ -1999,10 +2051,10 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
     const actualInCurrency = expenseInvoices.reduce((sum, invoice) => {
       const originalCurrency = normalizeCurrencyCode(invoice.currency_code || "PYG");
       const converted = convertToBudgetCurrency(
-        Number(invoice.amount_total || 0) || 0,
+        Number(invoice.net_amount ?? invoice.amount_total ?? 0) || 0,
         originalCurrency,
         currency,
-        manualExchangeRate
+        Number(invoice.exchange_rate || 0) > 1 ? invoice.exchange_rate : manualExchangeRate
       );
       if (converted == null) {
         hasMissingActualConversion = true;
@@ -2033,15 +2085,8 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
   const installationInvoices = expenseInvoices.filter(
     (invoice) => String(invoice.expense_rubro || invoice.expense_rubros || "").toUpperCase().includes("INSTALACION")
   );
-  const installationConcepts = new Set(
-    installationLines
-      .map((line) => String(line.description || "").trim().toLowerCase())
-      .filter(Boolean)
-  );
-  const unassignedInstallationInvoices = installationInvoices.filter((invoice) => {
-    const concept = String(invoice.expense_concept || "").trim().toLowerCase();
-    return !concept || !installationConcepts.has(concept);
-  });
+  const unassignedInstallationInvoices = installationInvoices.filter((invoice) =>
+    !installationLineForInvoice(invoice, installationLines));
 
   return (
     <div className={`mb-4 rounded-xl border p-4 ${hasOverBudget ? "border-red-200 bg-red-50" : "bg-slate-50"}`}>
@@ -2253,16 +2298,16 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
                   {installationLines.map((line, idx) => {
                     const concept = String(line.description || "").trim();
                     const related = installationInvoices.filter((invoice) =>
-                      concept
-                        ? String(invoice.expense_concept || "").trim().toLowerCase() === concept.toLowerCase()
-                        : false
-                    );
+                      Number(installationLineForInvoice(invoice, installationLines)?.line_no) === Number(line.line_no));
+                    const missingRate = related.some((invoice) => convertToBudgetCurrency(
+                      Number(invoice.net_amount ?? invoice.amount_total ?? 0), invoice.currency_code || "PYG", budgetCurrency,
+                      Number(invoice.exchange_rate || 0) > 1 ? invoice.exchange_rate : manualExchangeRate) == null);
                     const real = related.reduce((sum, invoice) => {
                       const converted = convertToBudgetCurrency(
-                        Number(invoice.amount_total || 0) || 0,
+                        Number(invoice.net_amount ?? invoice.amount_total ?? 0) || 0,
                         invoice.currency_code || "PYG",
                         budgetCurrency,
-                        manualExchangeRate
+                        Number(invoice.exchange_rate || 0) > 1 ? invoice.exchange_rate : manualExchangeRate
                       );
                       return sum + Number(converted || 0);
                     }, 0);
@@ -2278,15 +2323,16 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
                         <td className="px-3 py-2 text-xs">
                           {related.length ? (
                             related.map((invoice) => (
-                              <div key={invoice.id}>
-                                {invoice.supplier_name || "Proveedor"} · {invoice.receipt_number || "Sin comprobante"} · {money(invoice.amount_total, invoice.currency_code)}
+                              <div key={invoice.id} className="flex items-center justify-between gap-2">
+                                <span>{invoice.supplier_name || "Proveedor"} · {invoice.receipt_number || "Sin comprobante"} · {money(invoice.net_amount ?? invoice.amount_total, invoice.currency_code)}</span>
+                                <button type="button" className="text-emerald-800 underline" onClick={() => { setInstallationOpen(false); onEditInvoice?.(invoice); }}>Editar</button>
                               </div>
                             ))
                           ) : (
                             <span className="text-slate-400">Sin factura asociada</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-right">{money(real, budgetCurrency || "USD")}</td>
+                        <td className="px-3 py-2 text-right">{missingRate ? "Sin TC" : money(real, budgetCurrency || "USD")}</td>
                         <td className="px-3 py-2">
                           <button
                             type="button"
@@ -2296,6 +2342,7 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
                               onCreateInvoice?.({
                                 expense_rubro: "INSTALACION",
                                 expense_concept: concept || `Instalacion ${idx + 1}`,
+                                installation_line_no: line.line_no,
                               });
                             }}
                           >
@@ -2317,8 +2364,12 @@ function ExpenseControlPanel({ data, loading, manualExchangeRate, onManualExchan
             </div>
 
             {unassignedInstallationInvoices.length > 0 && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
-                Hay {unassignedInstallationInvoices.length} factura(s) de instalacion sin asociar a una linea exacta. Editalas y completa el concepto con el nombre del item de instalacion.
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <div className="font-medium">Facturas sin item de instalacion</div>
+                {unassignedInstallationInvoices.map((invoice) => <div key={invoice.id} className="mt-2 flex items-center justify-between gap-3">
+                  <span>{invoice.supplier_name || "Proveedor"} · {invoice.receipt_number || `Factura ${invoice.id}`}</span>
+                  <button type="button" className="rounded border border-amber-300 bg-white px-2 py-1" onClick={() => { setInstallationOpen(false); onEditInvoice?.(invoice); }}>Editar</button>
+                </div>)}
               </div>
             )}
           </div>

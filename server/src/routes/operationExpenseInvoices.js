@@ -1,6 +1,7 @@
 ﻿// server/src/routes/operationExpenseInvoices.js
 import { Router } from 'express';
 import { taxModeFromExpenseItems } from '../services/operationExpenseTax.js';
+import { convertInvoiceAmount, resolveInstallationLineNo } from '../services/operationExpenseControl.js';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
@@ -66,6 +67,7 @@ async function ensureOperationExpenseTables() {
       service_quote_addition_id INT NULL,
       expense_rubro VARCHAR(32) NULL,
       expense_concept VARCHAR(255) NULL,
+      installation_line_no INT NULL,
       tax_mode VARCHAR(16) NULL,
       gravado_10 DECIMAL(15,2) NULL,
       gravado_5 DECIMAL(15,2) NULL,
@@ -270,6 +272,32 @@ function revisionScopeFromSource(source = {}) {
   };
 }
 
+async function installationAssignment(source, operationId, opType, items = []) {
+  const requested = source.installation_line_no;
+  if (requested === null || requested === undefined || requested === '') return null;
+  if (opType !== 'deal' || String(source.expense_rubro || '').toUpperCase() !== 'INSTALACION' || items.length) {
+    throw Object.assign(new Error('El item de instalacion requiere una factura resumida clasificada como instalacion.'), { statusCode: 400 });
+  }
+  const scope = revisionScopeFromSource(source);
+  if (scope.quoteRevisionId) {
+    const [[revision]] = await pool.query(
+      `SELECT qr.id FROM quote_revisions qr JOIN quotes q ON q.id = qr.quote_id
+       WHERE qr.id = ? AND q.deal_id = ? LIMIT 1`,
+      [scope.quoteRevisionId, operationId]
+    );
+    if (!revision) throw Object.assign(new Error('La revision no pertenece a esta operacion.'), { statusCode: 400 });
+  } else if (scope.quoteId) {
+    const [[quote]] = await pool.query('SELECT id FROM quotes WHERE id = ? AND deal_id = ? LIMIT 1', [scope.quoteId, operationId]);
+    if (!quote) throw Object.assign(new Error('La cotizacion no pertenece a esta operacion.'), { statusCode: 400 });
+  }
+  const budget = await fetchIndustrialBudget(operationId, scope.quoteRevisionId, scope.quoteId);
+  try {
+    return resolveInstallationLineNo(requested, budget.installation_lines);
+  } catch (error) {
+    throw Object.assign(error, { statusCode: 400 });
+  }
+}
+
 function appendExpenseRevisionScope(where, params, source = {}, alias = 'e') {
   const scope = revisionScopeFromSource(source);
   const prefix = alias ? `${alias}.` : '';
@@ -318,6 +346,7 @@ async function ensureOperationExpenseColumns() {
     if (!have.has('gravado_5')) add.push('ADD COLUMN gravado_5 DECIMAL(15,2) NULL');
     if (!have.has('expense_rubro')) add.push('ADD COLUMN expense_rubro VARCHAR(32) NULL AFTER timbrado_number');
     if (!have.has('expense_concept')) add.push('ADD COLUMN expense_concept VARCHAR(255) NULL AFTER expense_rubro');
+    if (!have.has('installation_line_no')) add.push('ADD COLUMN installation_line_no INT NULL AFTER expense_concept');
     if (add.length) {
       await pool.query(`ALTER TABLE operation_expense_invoices ${add.join(', ')}`);
     }
@@ -685,9 +714,13 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
         .status(400)
         .json({ error: 'Tipo de cambio es requerido' });
     }
+    if (payload.exchange_rate != null && payload.exchange_rate !== ''
+        && (!Number.isFinite(Number(payload.exchange_rate)) || Number(payload.exchange_rate) <= 1)) {
+      return res.status(400).json({ error: 'El tipo de cambio debe ser mayor a 1 Gs por USD.' });
+    }
 
-    const supplierId = await ensureSupplierId(payload, req);
     const scope = revisionScopeFromSource(payload);
+    const installationLineNo = await installationAssignment(payload, Number(id), opType, items);
 
     if (opType === 'service' && scope.serviceQuoteAdditionId) {
       const [[addition]] = await pool.query(
@@ -698,6 +731,8 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
         return res.status(400).json({ error: 'El presupuesto adicional no pertenece a este servicio.' });
       }
     }
+
+    const supplierId = await ensureSupplierId(payload, req);
 
     let taxMode = String(payload.tax_mode || '').toLowerCase();
     let gravado10 = toNum(payload.gravado_10);
@@ -753,13 +788,13 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
       INSERT INTO operation_expense_invoices
       (operation_id, operation_type, invoice_date, receipt_type, receipt_number, timbrado_number,
        cost_sheet_version_number, quote_id, quote_revision_id, service_quote_addition_id,
-       expense_rubro, expense_concept,
+       expense_rubro, expense_concept, installation_line_no,
        tax_mode, gravado_10, gravado_5,
        condition_type, due_date, currency_code, exchange_rate, amount_total,
        iva_10, iva_5, iva_exempt, iva_no_taxed,
        status, payment_status, paid_amount, balance,
        supplier_id, supplier_name, supplier_ruc, buyer_name, buyer_ruc, notes, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         Number(id),
@@ -774,6 +809,7 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
         scope.serviceQuoteAdditionId,
         payload.expense_rubro || 'SIN CLASIFICAR',
         payload.expense_concept || null,
+        installationLineNo,
         taxMode || null,
         gravado10 || null,
         gravado5 || null,
@@ -826,6 +862,7 @@ router.post('/:id/expense-invoices', requireAuth, async (req, res) => {
     );
     res.status(201).json(row);
   } catch (e) {
+    if (e?.statusCode === 400) return res.status(400).json({ error: e.message });
     if (e?.code === 'ER_DUP_ENTRY') {
       return res
         .status(409)
@@ -848,6 +885,10 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
       [id, invoiceId, opType]
     );
     if (!current?.id) return res.status(404).json({ error: 'Not found' });
+    if (patch.exchange_rate != null && patch.exchange_rate !== ''
+        && (!Number.isFinite(Number(patch.exchange_rate)) || Number(patch.exchange_rate) <= 1)) {
+      return res.status(400).json({ error: 'El tipo de cambio debe ser mayor a 1 Gs por USD.' });
+    }
 
     const fields = [
       'invoice_date',
@@ -860,6 +901,7 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
       'service_quote_addition_id',
       'expense_rubro',
       'expense_concept',
+      'installation_line_no',
       'tax_mode',
       'gravado_10',
       'gravado_5',
@@ -882,14 +924,6 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
     const requestedTaxMode = String(patch.tax_mode ?? current.tax_mode ?? '').toLowerCase();
     const sets = [];
     const params = [];
-    fields.forEach((f) => {
-      if (requestedTaxMode === 'exento' && ['gravado_10', 'gravado_5', 'iva_exempt', 'iva_no_taxed'].includes(f)) return;
-      if (patch[f] !== undefined) {
-        sets.push(`${f} = ?`);
-        params.push(patch[f]);
-      }
-    });
-
     const items = patch.items ? normalizeItems(patch.items || []) : null;
     if (items) {
       const invalidItemIndex = items.findIndex((item) => item.quantity <= 0 || item.unit_price <= 0 || item.subtotal <= 0);
@@ -897,6 +931,23 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
         return res.status(400).json({ error: 'El item #' + (invalidItemIndex + 1) + ' debe tener cantidad y precio mayores a cero' });
       }
     }
+    if (patch.expense_rubro !== undefined && String(patch.expense_rubro || '').toUpperCase() !== 'INSTALACION') {
+      patch.installation_line_no = null;
+    }
+    if (patch.installation_line_no !== undefined && patch.installation_line_no !== null && patch.installation_line_no !== '') {
+      if (!items) {
+        const [[count]] = await pool.query('SELECT COUNT(*) AS total FROM operation_expense_invoice_items WHERE invoice_id = ?', [invoiceId]);
+        if (Number(count.total) > 0) return res.status(400).json({ error: 'El item de instalacion solo se asigna a facturas resumidas.' });
+      }
+      patch.installation_line_no = await installationAssignment({ ...current, ...patch }, Number(id), opType, items || []);
+    }
+    fields.forEach((f) => {
+      if (requestedTaxMode === 'exento' && ['gravado_10', 'gravado_5', 'iva_exempt', 'iva_no_taxed'].includes(f)) return;
+      if (patch[f] !== undefined) {
+        sets.push(`${f} = ?`);
+        params.push(patch[f]);
+      }
+    });
     let totalNum = toNum(patch.amount_total ?? current.amount_total);
     let taxMode = String(patch.tax_mode || current.tax_mode || '').toLowerCase();
     let gravado10 = toNum(patch.gravado_10 ?? current.gravado_10);
@@ -978,6 +1029,7 @@ router.patch('/:id/expense-invoices/:invoiceId', requireAuth, async (req, res) =
     );
     res.json(row);
   } catch (e) {
+    if (e?.statusCode === 400) return res.status(400).json({ error: e.message });
     console.error('[operation-expense] update error', e);
     res.status(500).json({ error: 'Error updating operation expense invoice' });
   }
@@ -1846,6 +1898,7 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
 
   const [invoiceRows] = await pool.query(
     `SELECT e.*,
+            (SELECT COUNT(*) FROM operation_expense_invoice_items it WHERE it.invoice_id = e.id) AS item_count,
             COALESCE(
               (
                 SELECT SUM(a.applied_amount)
@@ -1895,7 +1948,7 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
   appendExpenseRevisionScope(detailWhere, detailParams, expenseScope, 'e');
 
   const [detailRows] = await pool.query(
-    `SELECT e.id AS invoice_id, e.currency_code, e.amount_total, e.expense_rubro AS invoice_rubro,
+    `SELECT e.id AS invoice_id, e.currency_code, e.exchange_rate, e.amount_total, e.expense_rubro AS invoice_rubro,
             it.id AS item_id, it.description, it.expense_rubro AS item_rubro, it.subtotal
        FROM operation_expense_invoices e
        LEFT JOIN operation_expense_invoice_items it ON it.invoice_id = e.id
@@ -1908,7 +1961,7 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
   if (expenseInvoiceIds.length) {
     const placeholders = expenseInvoiceIds.map(() => '?').join(',');
     [creditRows] = await pool.query(
-      `SELECT a.source_id AS invoice_id, n.id AS credit_note_id, n.currency_code,
+      `SELECT a.source_id AS invoice_id, n.id AS credit_note_id, n.currency_code, e.exchange_rate AS invoice_exchange_rate,
               a.applied_amount, ni.id AS item_id, ni.subtotal,
               ni.expense_rubro AS item_rubro, e.expense_rubro AS invoice_rubro
          FROM supplier_credit_note_applications a
@@ -1923,6 +1976,7 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
 
   const actualByRubro = {};
   const actualByCurrency = {};
+  const missingRateRubros = new Set();
   const invoiceHasItems = new Set(detailRows.filter((row) => row.item_id).map((row) => row.invoice_id));
   for (const invoice of invoices) {
     const currency = normCurrency(invoice.currency_code);
@@ -1933,10 +1987,10 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
     if (!row.item_id && invoiceHasItems.has(row.invoice_id)) continue;
     const rubro = String(row.item_rubro || row.invoice_rubro || 'SIN CLASIFICAR').toUpperCase();
     const sourceAmount = row.item_id ? row.subtotal : row.amount_total;
-    const converted = convertAmount(sourceAmount, row.currency_code, budget.currency_code, exchangeRate);
+    const converted = convertInvoiceAmount(sourceAmount, row.currency_code, budget.currency_code, row.exchange_rate, exchangeRate);
     if (converted == null) {
-      if (!actualByRubro[rubro]) actualByRubro[rubro] = null;
-    } else {
+      missingRateRubros.add(rubro);
+    } else if (!missingRateRubros.has(rubro)) {
       actualByRubro[rubro] = Number(((actualByRubro[rubro] || 0) + converted).toFixed(2));
     }
   }
@@ -1945,13 +1999,14 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
     if (!row.item_id && creditNoteHasItems.has(row.credit_note_id)) continue;
     const rubro = String(row.item_rubro || row.invoice_rubro || 'SIN CLASIFICAR').toUpperCase();
     const sourceAmount = row.item_id ? row.subtotal : row.applied_amount;
-    const converted = convertAmount(sourceAmount, row.currency_code, budget.currency_code, exchangeRate);
+    const converted = convertInvoiceAmount(sourceAmount, row.currency_code, budget.currency_code, row.invoice_exchange_rate, exchangeRate);
     if (converted == null) {
-      actualByRubro[rubro] = null;
-    } else if (actualByRubro[rubro] != null) {
+      missingRateRubros.add(rubro);
+    } else if (!missingRateRubros.has(rubro)) {
       actualByRubro[rubro] = Number((Math.max(0, Number(actualByRubro[rubro] || 0) - converted)).toFixed(2));
     }
   }
+  for (const rubro of missingRateRubros) actualByRubro[rubro] = null;
 
   // Las comisiones aprobadas son un costo comercial de la operación. Se
   // registran como gasto administrativo para no duplicar facturas operativas,
@@ -2015,10 +2070,11 @@ async function buildExpenseControlData(operationId, opType, query = {}) {
 
   const convertedInvoiceAmounts = invoices.map((invoice) => ({
     currency: normCurrency(invoice.currency_code),
-    amount: convertAmount(
+    amount: convertInvoiceAmount(
       invoice.net_amount ?? invoice.amount_total,
       invoice.currency_code,
       budget.currency_code,
+      invoice.exchange_rate,
       exchangeRate
     ),
   }));
@@ -2084,6 +2140,22 @@ function convertCurrencyMap(values = {}, targetCurrency = 'USD', exchangeRate = 
       result.missing_currencies.push(normCurrency(currency));
     } else {
       result.amount += converted;
+    }
+  }
+  result.amount = Number(result.amount.toFixed(2));
+  result.missing_currencies = Array.from(new Set(result.missing_currencies));
+  return result;
+}
+
+function convertPurchaseRows(rows, field, targetCurrency, controlRate) {
+  const result = { currency_code: normCurrency(targetCurrency), amount: 0, complete: true, missing_currencies: [] };
+  for (const row of rows) {
+    const amount = convertInvoiceAmount(row[field], row.currency_code, targetCurrency, row.exchange_rate, controlRate);
+    if (amount == null) {
+      result.complete = false;
+      result.missing_currencies.push(normCurrency(row.currency_code));
+    } else {
+      result.amount += amount;
     }
   }
   result.amount = Number(result.amount.toFixed(2));
@@ -2310,10 +2382,10 @@ async function buildOperationFinancialStatement(operationId, opType, query = {})
 
   const convertedSalesNet = convertCurrencyMap(sales.totals.net_sales_by_currency, budgetCurrency, exchangeRate);
   const convertedSalesCollected = convertCurrencyMap(sales.totals.collected_by_currency, budgetCurrency, exchangeRate);
-  const convertedPurchasesActual = convertCurrencyMap(purchases.totals.actual_by_currency, budgetCurrency, exchangeRate);
-  const convertedPurchasesPaid = convertCurrencyMap(purchases.totals.paid_by_currency, budgetCurrency, exchangeRate);
+  const convertedPurchasesActual = convertPurchaseRows(purchaseInvoices, 'net_amount', budgetCurrency, exchangeRate);
+  const convertedPurchasesPaid = convertPurchaseRows(purchaseInvoices, 'paid_amount', budgetCurrency, exchangeRate);
   const convertedReceivable = convertCurrencyMap(sales.totals.receivable_by_currency, budgetCurrency, exchangeRate);
-  const convertedPayable = convertCurrencyMap(purchases.totals.payable_by_currency, budgetCurrency, exchangeRate);
+  const convertedPayable = convertPurchaseRows(purchaseInvoices, 'balance', budgetCurrency, exchangeRate);
 
   const convertedComplete = convertedSalesNet.complete && convertedPurchasesActual.complete;
   const budgetedSell = Number(control.budget?.budgeted_sell || 0);
@@ -2471,10 +2543,10 @@ router.put('/:id/expense-control-settings', requireAuth, async (req, res) => {
     const parsedRate = req.body?.exchange_rate == null || req.body?.exchange_rate === ''
       ? null
       : Number(req.body.exchange_rate);
-    if (parsedRate != null && (!Number.isFinite(parsedRate) || parsedRate < 0)) {
+    if (parsedRate != null && (!Number.isFinite(parsedRate) || parsedRate <= 1)) {
       return res.status(400).json({ error: 'TC invalido' });
     }
-    const rate = parsedRate > 0 ? parsedRate : null;
+    const rate = parsedRate || null;
     await pool.query(
       `INSERT INTO operation_expense_control_settings (operation_id, operation_type, exchange_rate, updated_by)
        VALUES (?, ?, ?, ?)
